@@ -53,17 +53,6 @@ MAX_TIME_INDEX = 7200
 """
 This function will delete neo4j directories and configuration
 """
-# def reset_neo4j_data(delete_import_dir=False):
-#
-#     if os.path.exists(NEO4J_BASE_DIR):
-#         shutil.rmtree(NEO4J_BASE_DIR)
-#     if os.path.exists(INDEXES_BASE_DIR):
-#         shutil.rmtree(INDEXES_BASE_DIR)
-#     if delete_import_dir:
-#         if os.path.exists(IMPORT_DIR):
-#             shutil.rmtree(IMPORT_DIR)
-#     if os.path.exists(DOCKER_COMPOSE_FILE):
-#         os.remove(DOCKER_COMPOSE_FILE)
 def reset_neo4j_data(delete_import_dir=False):
 
     # Delete Neo4j data
