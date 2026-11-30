@@ -1756,20 +1756,19 @@ def load_gfa_data_to_csv(gfa_file_name, import_dir="./data/import", chromosome_f
 
 
 def get_chromosome_annotation(annotation):
-    chromosome = None
-    tab = re.split(r'[_,.#]', annotation)
-    for i in range(len(tab)):
-        t = tab[i]
-        if t.upper().startswith(("CHR")):
-            if len(t) > 3:
-                chromosome = t[3:].lstrip('0') or "0"
-            else:
-                if i < len(tab) - 1:
-                    chromosome = tab[i + 1].lstrip('0') or "0"
-        else:
-            chromosome = annotation.split()[0].upper().replace("CHR", "").replace("C", "").lstrip('0') or "0"
-    return chromosome
+    annotation = annotation.strip()
 
+    # Recherche de CHR, CHROMOSOME ou C_
+    match = re.search(r'(?:CHROMOSOME|CHR|C_)[_.]?([^_.#]+)', annotation, re.IGNORECASE)
+
+    if match:
+        chromosome = match.group(1)
+    elif '_' in annotation or '.' in annotation:
+        chromosome = re.split(r'[_.]', annotation)[-1]
+    else:
+        chromosome = annotation
+
+    return chromosome.lstrip('*').lstrip('0') or "0"
 
 @require_authorization
 def parse_gtf_attributes(attr_string):
