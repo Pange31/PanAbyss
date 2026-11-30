@@ -53,15 +53,67 @@ MAX_TIME_INDEX = 7200
 """
 This function will delete neo4j directories and configuration
 """
+# def reset_neo4j_data(delete_import_dir=False):
+#
+#     if os.path.exists(NEO4J_BASE_DIR):
+#         shutil.rmtree(NEO4J_BASE_DIR)
+#     if os.path.exists(INDEXES_BASE_DIR):
+#         shutil.rmtree(INDEXES_BASE_DIR)
+#     if delete_import_dir:
+#         if os.path.exists(IMPORT_DIR):
+#             shutil.rmtree(IMPORT_DIR)
+#     if os.path.exists(DOCKER_COMPOSE_FILE):
+#         os.remove(DOCKER_COMPOSE_FILE)
 def reset_neo4j_data(delete_import_dir=False):
 
+    # Delete Neo4j data
     if os.path.exists(NEO4J_BASE_DIR):
-        shutil.rmtree(NEO4J_BASE_DIR)
+        try:
+            shutil.rmtree(NEO4J_BASE_DIR)
+            logger.info("Neo4j data directory deleted.")
+
+        except PermissionError:
+            logger.warning("Permission denied when deleting Neo4j data. Retrying with Docker as root...")
+
+            # Get absolute parent directory and target directory name
+            target_path = os.path.abspath(NEO4J_BASE_DIR)
+            parent_dir = os.path.dirname(target_path)
+            target_name = os.path.basename(target_path)
+
+            try:
+                subprocess.run(
+                    [
+                        "docker", "run", "--rm",
+                        "--user", "0:0",
+                        "-v", f"{parent_dir}:/host",
+                        "--entrypoint", "/bin/rm",
+                        DOCKER_IMAGE,
+                        "-rf", "--", f"/host/{target_name}"
+                    ],
+                    check=True,
+                    capture_output=True,
+                    text=True
+                )
+
+                logger.info("Neo4j data directory deleted successfully using Docker.")
+
+            except subprocess.CalledProcessError as e:
+                logger.error(f"Docker deletion failed: {e.stderr}")
+                raise RuntimeError("Unable to delete Neo4j data directory, even using Docker.") from e
+            # Verify deletion
+            if os.path.exists(NEO4J_BASE_DIR):
+                raise RuntimeError("Neo4j data directory still exists after Docker deletion.")
+
+    # Delete indexes
     if os.path.exists(INDEXES_BASE_DIR):
         shutil.rmtree(INDEXES_BASE_DIR)
+
+    # Delete import directory if requested
     if delete_import_dir:
         if os.path.exists(IMPORT_DIR):
             shutil.rmtree(IMPORT_DIR)
+
+    # Delete Docker Compose file
     if os.path.exists(DOCKER_COMPOSE_FILE):
         os.remove(DOCKER_COMPOSE_FILE)
 
