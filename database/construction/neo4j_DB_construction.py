@@ -9,6 +9,14 @@ from database.driver.neo4j_driver import get_driver, get_scoped_driver
 from utils.auth_utils import require_authorization
 import logging
 
+import os
+import tempfile
+import time
+import numpy as np
+from tqdm import tqdm
+
+from database.construction.neo4j_DB_construction_utils import *
+
 logger = logging.getLogger("panabyss_logger")
 
 # Maximal length for S line
@@ -669,76 +677,7 @@ def load_sequences(gfa_file_name, chromosome_file=None, create=False, batch_size
     file.close()
 
 
-letters_to_num = {
-    'UN': '1',
-    'DEUX': '2',
-    'TROIS': '3',
-    'QUATRE': '4',
-    'CINQ': '5',
-    'SIX': '6',
-    'SEPT': '7',
-    'HUIT': '8',
-    'NEUF': '9',
-    'DIX': '10',
-    'ONZE': '11',
-    'DOUZE': '12',
-    'TREIZE': '13',
-    'QUATORZE': '14',
-    'QUINZE': '15',
-    'SEIZE': '16',
-    'DIXSEPT': '17',
-    'DIXHUIT': '18',
-    'DIXNEUF': '19',
-    'VINGT': '20'
-}
 
-"""
-Function to find the genome and chromosome of a P or W line
-The P line is supposed to match one of the following pattern :
-    - genome#haplotype#chromosome
-    - genome.haplotype.chromosome
-The W line (to be preferred) : genome = 2nd element of the line +"_" + 3rd element of the line, chromosome = 4th element of the line
-If the file concerned only one chromosome with multiple haplotype, chromosome_file parameter should contain the chromosome reference (string)
-Parameters :
-    - WP_line : W or P line
-    - haplotype : is haplotype is true the genome will be named : genome_haplotype, else only genome
-    - chromosome_file : if set, the chromosome value is fixed to this value
-"""
-
-
-def get_chromosome_genome(WP_line, haplotype=True, chromosome_file=None):
-    ligne_dec = WP_line.split()
-    if ligne_dec[0] == 'P' or ligne_dec[0] == 'W':
-        chromosome = "0"
-        if ligne_dec[0] == 'P':
-            if (len(ligne_dec[1].split("#")) > 1):
-                name_dec = ligne_dec[1].split("#")
-            else:
-                name_dec = ligne_dec[1].split(".")
-            if haplotype and len(name_dec) > 1:
-                genome = name_dec[0] + "_" + name_dec[1]
-            else:
-                genome = name_dec[0]
-            if len(name_dec) > 0:
-                chromosome = re.sub("^0*", "", name_dec[-1].upper().replace("CHR", ""))
-        else:
-            match = re.search(r'(chromosome|chr)\s*([a-zA-Z0-9]+)', ligne_dec[3], re.IGNORECASE)
-            if match:
-                chromosome = match.group(2)
-                chromosome = chromosome.lstrip('0').upper()
-                chromosome = chromosome or '0'
-                chromosome = letters_to_num.get(chromosome, chromosome)
-            else:
-                chromosome = '0'
-            # chromosome = re.sub("^0*", "", str(ligne_dec[3]).upper().replace("CHR", ""))
-            if haplotype:
-                genome = ligne_dec[1] + "_" + ligne_dec[2]
-            else:
-                genome = ligne_dec[1]
-    if chromosome_file != None and chromosome_file != "":
-        chromosome = chromosome_file
-    genome = genome.replace("-", "_")
-    return chromosome, genome
 
 
 '''
@@ -1244,515 +1183,227 @@ def update_csv_line(csv_fields_index, dic_node, csv_line):
     return csv_line
 
 
-# This function replace load_gfa_data_to_neo4j in case of big data : it is very similary but create a dump csv file to import with neo4j-admin import (only for new DB creation)
-# The sequences nodes are created too by this function
-# After the creation of the csv it is necessary to import them in the database
-# Important note : if start chromosome is not None and sequences csv file already exists, the sequences csv file won't be computed
+
+# Progress bar without step counts: label, percentage, elapsed and remaining time
+BAR_FORMAT = "{desc}: {percentage:3.0f}%|{bar}| [{elapsed}<{remaining}]"
+
+
+def progress_bar(description, total):
+    return tqdm(total=total, desc=description, bar_format=BAR_FORMAT)
+
+
+
+"""
+Convert a GFA file into CSV files for Neo4j database import.
+
+The GFA file is scanned once to retrieve segment sequences and locate
+chromosome paths. Each chromosome is then processed independently,
+with intermediate data stored on disk and path steps processed in batches
+to limit memory usage.
+
+The conversion is performed in four main stages:
+
+1. Scan the GFA file to extract segments, chromosome information and
+   path locations (P/W lines). Write sequences.csv when required.
+
+2. Decode the paths of each chromosome into integer-based step records,
+   stored temporarily on disk.
+
+3. Split the decoded steps into batches, sort them by segment, assign
+   node IDs and write the corresponding entries into nodes.csv.
+
+4. Reconstruct connections between consecutive path steps and write
+   relations.csv, avoiding duplicate relations.
+
+Parameters
+----------
+gfa_file_name : str
+    Path to the input GFA file. Supports plain GFA files and gzipped
+    files (.gfa.gz).
+import_dir : str, optional
+    Directory where the CSV files are written. Default is "./data/import".
+chromosome_file : str, optional
+    Chromosome selection or filtering parameter. Default is None.
+chromosome_prefix : bool, optional
+    Whether to use chromosome prefixes when generating node information.
+    Default is False.
+batch_size : int, optional
+    Maximum number of path steps processed together in a batch.
+    Controls memory usage. This is not a number of nodes.
+    Default is 2,000,000.
+start_chromosome : str, optional
+    Chromosome from which processing starts. Chromosomes are processed
+    in their order of first appearance in the GFA. Default is None,
+    meaning that all chromosomes are processed.
+haplotype : bool, optional
+    Whether haplotype information is considered when extracting
+    chromosome and genome information. Default is True.
+
+Returns
+-------
+processed_genomes : set
+    Set of genomes for which paths have been processed.
+chromosomes_stats : dict
+    Statistics for each chromosome, containing:
+        - nodes_number : int
+            Number of nodes generated for the chromosome.
+        - max_position_mean : int
+            Maximum mean position observed for the chromosome.
+
+Notes
+-----
+- Existing CSV files are appended to without rewriting their headers.
+- If start_chromosome is provided and sequences.csv already exists,
+  the sequences CSV file is not recomputed.
+- If sequences.csv does not exist, it is generated even when
+  start_chromosome is provided.
+- Paths belonging to the special genome "_MINIGRAPH_" are ignored
+  when generating nodes and relations.
+- Intermediate path and step data are stored in temporary files,
+  automatically deleted after processing.
+- Existing node IDs are read from nodes.csv to ensure that newly
+  generated node IDs continue from the last assigned ID.
+- The function may update the read_buffer_size configuration
+  according to the maximum segment line length encountered.
+"""
 @require_authorization
-def load_gfa_data_to_csv(gfa_file_name, import_dir="./data/import", chromosome_file=None, chromosome_prefix=False,
-                         batch_size=2000000, start_chromosome=None, haplotype=True):
-    sep = ["[,;.*]", "(<|>)"]
-    batch_nb = 0
-    set_genome = set()
-    set_chromosome = set()
-    set_relations = set()
-    relations_repeat_nodes = {}
-    total_nodes = 0
-    total_path = 0
-    total_relations = 0
-    nodes_size_dic = {}
-    temps_depart = time.time()
-    set_all_genomes = set()
-    set_all_chromosomes = set()
-    chromosomes_list = []
-    chromosomes_stats = {}
-    dic_nodes_id = {}
-    dic_batch_nodes_index = {}
-    ref_nodes_dic = {}
-    index_first_chromosme = 0
-    node_id = 0
-    batch_node_id = 0
-    csv_nodes_lines = []
-    nodes_set_next_chromosome = set()
-    first_chromosome = None
-    print_header_nodes = not os.path.isfile(import_dir + "/nodes.csv")
-    print_header_relations = not os.path.isfile(import_dir + "/relations.csv")
-    print_header_sequences = not os.path.isfile(import_dir + "/sequences.csv")
-    print_header_long_sequences = not os.path.isfile(import_dir + "/long_sequences.csv")
-    last_node_id = 0
-    if chromosome_file is not None:
-        c_str = chromosome_file
-    else:
-        c_str = "all"
-    logger.info(f"Create csv import file for {gfa_file_name} - chromosome {c_str}")
-    header_file = None
-    if os.path.isfile(import_dir + "/nodes.csv"):
-        last_line = None
-        cpt_lines = 0
-        with open(import_dir + "/nodes.csv", mode='r', newline='') as file_node:
-            reader = csv.reader(file_node)
-            while True:
-                try:
-                    line = next(reader)
-                    cpt_lines += 1
-                    if cpt_lines == 1:
-                        header_file = line
-                    if line:
-                        last_line = line
-                except StopIteration:
-                    break
-        if cpt_lines > 1 and last_line:
-            last_node_id = int(last_line[0]) + 1
+def load_gfa_data_to_csv(gfa_file_name, import_dir="./data/import", chromosome_file=None,
+                         chromosome_prefix=False, batch_size=2_000_000,
+                         start_chromosome=None, haplotype=True):
 
-    csv_sequence_file = open(import_dir + "/sequences.csv", "a", newline="", encoding="utf-8")
-    sequences_writer = csv.writer(csv_sequence_file)
-    if print_header_sequences:
-        sequences_writer.writerow([":ID", "name", "sequence:STRING"])
-    file = open(gfa_file_name, "r", encoding='utf-8')
+    start_time = time.time()
+    logger.info(f"Create csv import files for {gfa_file_name} - chromosome {chromosome_file or 'all'}")
 
-    if header_file is not None:
-        pos = 0
-        csv_fields_index = {}
-        for h in header_file:
-            header_name = h.split(":")[0]
-            if header_name == "":
-                csv_fields_index["id"] = pos
-            else:
-                csv_fields_index[header_name] = pos
-            pos += 1
-    else:
-        csv_fields_index = {"id": 0, "name": 1, "max": 2, "ref_node": 3, "size": 4, "chromosome": 5, "position_min": 6,
-                            "position_max": 7, "genomes": 8, "strandP": 9, "strandM": 10, "position_mean": 11,
-                            "flow": 12}
-    # logger.debug("csv field index : " + str(csv_fields_index))
-    with file:
+    nodes_path = import_dir + "/nodes.csv"
+    relations_path = import_dir + "/relations.csv"
+    sequences_path = import_dir + "/sequences.csv"
+    write_nodes_header = not os.path.isfile(nodes_path)
+    write_relations_header = not os.path.isfile(relations_path)
+    write_sequences_header = not os.path.isfile(sequences_path)
 
-        # First file browsing to get length, nodes and haplotypes
-        ligne = file.readline()
-        max_size_S_line = 0
-        while ligne:
-            if ligne.startswith(('S')):
-                if len(ligne) > max_size_S_line:
-                    max_size_S_line = len(ligne)
-                ligne_dec = ligne.split()
-                if (len(ligne_dec) > 0):
-                    if chromosome_file is not None and chromosome_file != "":
-                        node_name = chromosome_file + ":" + ligne_dec[1]
-                    else:
-                        node_name = ligne_dec[1]
-                    nodes_size_dic[ligne_dec[1]] = int(len(ligne_dec[2]))
-                    if start_chromosome is None or print_header_sequences:
-                        sequences_writer.writerow([last_node_id, node_name, ligne_dec[2]])
-                        last_node_id += 1
-                    total_nodes += 1
-            if ligne.startswith(('P', "W")):
-                logger.debug(ligne[0:80])
-                total_path += 1
-                ligne_dec = ligne.split()
-                chromosome, genome = get_chromosome_genome(ligne, haplotype=haplotype, chromosome_file=chromosome_file)
-                if chromosome not in set_all_chromosomes:
-                    chromosomes_list.append(chromosome)
-                    chromosomes_stats[chromosome] = {"max_position_mean": 0, "nodes_number": 0}
-                if len(set_all_chromosomes) == 0:
-                    first_chromosome = chromosome
-                    if start_chromosome is not None and start_chromosome != "":
-                        first_chromosome = start_chromosome
-                set_all_genomes.add(genome)
-                set_all_chromosomes.add(chromosome)
-                if chromosome == first_chromosome:
-                    if ligne_dec[0] == 'P':
-                        ind = 2
-                        walk = 0
-                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                        nodes_set_next_chromosome |= set([chaine[:-1] for chaine in nodes_list])
-                    else:
-                        ind = 6
-                        walk = 1
-                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                        nodes_set_next_chromosome |= set(
-                            [nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 == 0])
+    # Temporary files are deleted as they are consumed, and the folder at the end
+    with tempfile.TemporaryDirectory(dir=import_dir) as tmp_dir:
 
-            ligne = file.readline()
-        last_index = len(csv_fields_index)
-        max_size_S_line += 32
-        if max_size_S_line > get_conf_read_buffer_size() and max_size_S_line < MAX_READ_BUFFER_SIZE_VALUE:
-            set_conf_value("read_buffer_size", max_size_S_line)
-            logger.info(f"Set read buffer size conf to {max_size_S_line}")
-        node_id = last_node_id
-        if print_header_nodes:
-            csv_header_node = [":ID", "name:STRING", "max:LONG", "ref_node:STRING", "size:LONG", "chromosome:STRING",
-                               "position_min:LONG", "position_max:LONG", "genomes:STRING[]", "strandP:STRING[]",
-                               "strandM:STRING[]", "position_mean:LONG", "flow:DOUBLE"]
-            for g in sorted(set_all_genomes):
-                csv_fields_index[g + "_position"] = last_index
-                csv_header_node.append(g + "_position:LONG")
-                csv_fields_index[g + "_node"] = last_index + 1
-                csv_header_node.append(g + "_node:LONG")
-                last_index += 2
-        csv_nodes_file = open(import_dir + "/nodes.csv", "a", newline="", encoding="utf-8")
-        nodes_writer = csv.writer(csv_nodes_file)
-        if print_header_nodes:
-            nodes_writer.writerow(csv_header_node)
-        csv_relations_file = open(import_dir + "/relations.csv", "a", newline="", encoding="utf-8")
-        relations_writer = csv.writer(csv_relations_file)
-        if print_header_relations:
-            relations_writer.writerow([":START_ID", ":END_ID", ":TYPE"])
+        # ---- Pass 1: segments and paths ----
+        # Gzipped input: the path lines are copied uncompressed into the temporary folder
+        paths_copy = f"{tmp_dir}/paths.gfa" if is_gzipped(gfa_file_name) else None
+        paths_source = paths_copy or gfa_file_name
+        with progress_bar("Reading GFA", os.path.getsize(gfa_file_name)) as progress:
+            scan = scan_gfa(
+                gfa_file_name, sequences_path,
+                next_id=read_next_node_id(nodes_path),
+                write_header=write_sequences_header,
+                write_sequences=start_chromosome is None or write_sequences_header,
+                chromosome_file=chromosome_file,
+                haplotype=haplotype,
+                progress=progress,
+                paths_copy=paths_copy)
 
-        if first_chromosome is not None and first_chromosome != "":
-            for k in range(len(chromosomes_list)):
-                if chromosomes_list[k] == first_chromosome:
-                    index_first_chromosme = k
-        logger.info("Genomes number : " + str(len(set_all_genomes)) + " - genomes list : " + str(
-            set_all_genomes) + "- chromosomes list : " + str(set_all_chromosomes))
-        logger.info("Start parsing, nodes number : " + str(total_nodes) + "\nstart chromosome : " + str(
-            start_chromosome) + "\nstart index : " + str(node_id))
-        total_nodes_chr = 0
-        for k in range(index_first_chromosme, len(chromosomes_list)):
-            c = chromosomes_list[k]
-            relations_repeat_nodes = {}
-            dic_nodes_id = {}
-            set_relations = set()
-            nodes_set_chromosome = set(nodes_set_next_chromosome)
-            nodes_set_next_chromosome = set()
-            logger.info("chromosome " + str(c) + " - number of nodes : " + str(len(nodes_set_chromosome)))
-            batch_nb = ceil(len(nodes_set_chromosome) / batch_size)
-            current_batch = 0
-            while current_batch < batch_nb:
-                temps_0_lot = time.time()
+        segments = scan["segments"]
+        chromosomes = scan["chromosomes"]
+        next_id = scan["next_id"]
 
-                nodes_batch_set = set(list(nodes_set_chromosome)[
-                                          current_batch * batch_size:min(len(nodes_set_chromosome),
-                                                                         (current_batch + 1) * batch_size)])
-                current_batch += 1
-                logger.info(
-                    "chromosome " + c + " batch " + str(current_batch) + "/" + str(batch_nb) + " nodes number : " + str(
-                        len(nodes_batch_set)))
-                # Relations for the chromosome are computed only on the last batch
-                if current_batch == batch_nb:
-                    compute_relations_batch = True
-                else:
-                    compute_relations_batch = False
+        read_buffer_size = scan["max_s_line"] + 32
+        if get_conf_read_buffer_size() < read_buffer_size < MAX_READ_BUFFER_SIZE_VALUE:
+            set_conf_value("read_buffer_size", read_buffer_size)
+            logger.info(f"Set read buffer size conf to {read_buffer_size}")
 
-                file.seek(0, 0)
-                ligne = file.readline()
+        genome_list = sorted(scan["genomes"])
+        genome_codes = {genome: code for code, genome in enumerate(genome_list)}
+        layout = NodeLayout(genome_list, nodes_path)
+        if layout.added_genomes:
+            logger.info(f"Columns added to the existing nodes.csv for new genomes: "
+                        f"{layout.added_genomes}")
 
-                # Path browsing for the batch
-                dic_batch_nodes_index = {}
-                ref_nodes_dic = {}
-                nodes_list = []
-                liste_strand = []
-                position_count = {}
-                nodes_count = {}
-                set_genomes_lot = set()
-                nodes_set = set()
-                with tqdm(total=total_path) as bar2:
-                    while ligne:
-                        ligne_dec = ligne.split()
-                        if len(ligne_dec) > 0:
-                            if ligne[0] == 'P' or ligne[0] == 'W':
-                                chromosome, genome = get_chromosome_genome(ligne, haplotype=haplotype,
-                                                                           chromosome_file=chromosome_file)
-                                ligne = None
-                                if current_batch == batch_nb and k < len(chromosomes_list) - 1 and chromosome == \
-                                        chromosomes_list[k + 1]:
-                                    # last batch for the chromosome, retrieves the nodes to be processed for the next chromosome
-                                    if ligne_dec[0] == 'P':
-                                        ind = 2
-                                        walk = 0
-                                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                                        nodes_set_next_chromosome |= set([chaine[:-1] for chaine in nodes_list])
-                                    else:
-                                        ind = 6
-                                        walk = 1
-                                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                                        nodes_set_next_chromosome |= set(
-                                            [nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 == 0])
+        # _MINIGRAPH_ paths create neither nodes nor relations
+        paths_by_chromosome = {}
+        for offset, chromosome, genome in scan["paths"]:
+            if genome != "_MINIGRAPH_":
+                paths_by_chromosome.setdefault(chromosome, []).append((offset, genome))
 
-                                if chromosome == c:
-                                    if ligne_dec[0] == 'P':
-                                        ind = 2
-                                        walk = 0
-                                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                                        liste_strand = [chaine[-1] for chaine in nodes_list]
-                                        nodes_list = [chaine[:-1] for chaine in nodes_list]
-                                        # if chromosome_file == None :
-                                        #     liste_strand = [chaine[-1] for chaine in nodes_list]
-                                        #     nodes_list = [chaine[:-1] for chaine in nodes_list]
-                                        # else :
-                                        #     liste_strand = [chaine[-1] for chaine in nodes_list]
-                                        #     nodes_list = [chromosome_file+"_"+chaine[:-1] for chaine in nodes_list]
-                                    else:
-                                        ind = 6
-                                        walk = 1
-                                        nodes_list = re.split(sep[walk], ligne_dec[ind])
-                                        liste_strand = [nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 != 0]
-                                        nodes_list = [nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 == 0]
-                                        # if chromosome_file == None :
-                                        #     nodes_list = [nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 == 0]
-                                        # else:
-                                        #     nodes_list = [chromosome_file+"_"+nodes_list[j] for j in range(1, len(nodes_list)) if j % 2 == 0]
+        # Chromosomes are processed in order of first appearance, from start_chromosome if given
+        first = start_chromosome or (chromosomes[0] if chromosomes else None)
+        start_index = chromosomes.index(first) if first in chromosomes else 0
+        chromosomes_to_process = chromosomes[start_index:]
 
-                                    if chromosome is not None and chromosome not in set_chromosome:
-                                        set_chromosome.add(chromosome)
+        chromosomes_stats = {c: {"max_position_mean": 0, "nodes_number": 0} for c in chromosomes}
+        processed_genomes = set()
+        total_nodes = 0
+        total_relations = 0
+        logger.info(f"{len(chromosomes_to_process)} chromosome(s) to process, "
+                    f"{len(genome_list)} genome(s)")
 
-                                    if genome != "_MINIGRAPH_":
-                                        if genome not in set_genome:
-                                            set_genome.add(genome)
-                                        if genome not in set_genomes_lot:
-                                            set_genomes_lot.add(genome)
-                                            nodes_count[genome] = {}
-                                            position_count[genome] = {}
-                                        if chromosome not in nodes_count[genome]:
-                                            nodes_count[genome][chromosome] = 0
-                                            position_count[genome][chromosome] = {}
-                                            position_count[genome][chromosome]["current_position"] = 0
-                                            position_count[genome][chromosome]["previous_position"] = 0
-                                            position_count[genome][chromosome]["current_contig"] = ""
-                                        # For walk, start position is available => this position is used
-                                        if ind == 6:
-                                            if position_count[genome][chromosome]["current_contig"] != ligne_dec[3]:
-                                                # New contig => add the start of next contig
-                                                position_count[genome][chromosome]["current_position"] += int(
-                                                    ligne_dec[4])
-                                            else:
-                                                # Same contig => add the potential gaps
-                                                if position_count[genome][chromosome]["previous_position"] - int(
-                                                        ligne_dec[4]) > 0:
-                                                    position_count[genome][chromosome]["current_position"] += \
-                                                    position_count[genome][chromosome]["previous_position"] - int(
-                                                        ligne_dec[4])
-                                            position_count[genome][chromosome]["current_contig"] = ligne_dec[3]
-                                            position_count[genome][chromosome]["previous_position"] = int(ligne_dec[5])
+        with open(paths_source, "rb") as gfa, \
+                open(nodes_path, "a", newline="", encoding="utf-8") as nodes_file, \
+                open(relations_path, "a", newline="", encoding="utf-8") as relations_file:
 
-                                        node = ""
-                                        relation_node = ""
-                                        previous_node_relation = ""
-                                        ref_node = ""
-                                        prefix_ref_node = ""
-                                        strand = ""
-                                        ligne_dec = None
-                                        dic_node_update = {}
-                                        # Graph linearization
-                                        # Browse nodes list : if node already exist for the same sequence
-                                        # then create a new node (For example, if it is the sixth iteration for node S1, we will create S1_6)
-                                        for i in range(len(nodes_list)):
-                                            if i > 0:
-                                                previous_node = node
-                                            node = nodes_list[i]
-                                            ref_node = node
-                                            size = nodes_size_dic[ref_node]
-                                            if chromosome_prefix or (
-                                                    chromosome_file is not None and chromosome_file != ""):
-                                                node = chromosome + ":" + node
-                                            prefix_ref_node = node
+            if write_nodes_header:
+                csv.writer(nodes_file).writerow(layout.header)
+            if write_relations_header:
+                csv.writer(relations_file).writerow([":START_ID", ":END_ID", ":TYPE"])
 
-                                            # Node is consider only if it is part of batch
-                                            if ref_node in nodes_batch_set:
-                                                if chromosome_file is not None and chromosome_file != "":
-                                                    ref_node = node
-                                                strand = ""
-                                                if (i < len(liste_strand) and liste_strand[i] in ["-", "<"]):
-                                                    strand = "M"
-                                                else:
-                                                    strand = "P"
+            step_counts = np.zeros(len(segments), dtype=np.int64)  # steps per segment
 
-                                                if node not in nodes_set:
-                                                    if strand == "P":
-                                                        dic_node = {"id": node_id, "name": node, "genomes": [genome],
-                                                                    "max": 1, "strandP": [genome], "strandM": [],
-                                                                    "ref_node": ref_node,
-                                                                    genome + "_node": nodes_count[genome][chromosome],
-                                                                    genome + "_position":
-                                                                        position_count[genome][chromosome][
-                                                                            "current_position"], "size": size,
-                                                                    "chromosome": chromosome,
-                                                                    "position_min": position_count[genome][chromosome][
-                                                                        "current_position"],
-                                                                    "position_max": position_count[genome][chromosome][
-                                                                        "current_position"]}
-                                                    else:
-                                                        dic_node = {"id": node_id, "name": node, "genomes": [genome],
-                                                                    "max": 1, "strandM": [genome], "strandP": [],
-                                                                    "ref_node": ref_node,
-                                                                    genome + "_node": nodes_count[genome][chromosome],
-                                                                    genome + "_position":
-                                                                        position_count[genome][chromosome][
-                                                                            "current_position"], "size": size,
-                                                                    "chromosome": chromosome,
-                                                                    "position_min": position_count[genome][chromosome][
-                                                                        "current_position"],
-                                                                    "position_max": position_count[genome][chromosome][
-                                                                        "current_position"]}
-                                                    csv_nodes_lines.append(
-                                                        create_node_csv_line(csv_fields_index, dic_node))
-                                                    dic_batch_nodes_index[node] = batch_node_id
-                                                    dic_nodes_id[node] = node_id
-                                                    node_id += 1
-                                                    batch_node_id += 1
-                                                    nodes_set.add(node)
-                                                else:
-                                                    tmp_node_id = dic_batch_nodes_index[node]
-                                                    tmp_genomes = csv_nodes_lines[tmp_node_id][
-                                                        csv_fields_index["genomes"]]
-                                                    if genome not in tmp_genomes:
-                                                        dic_node_update = {"genomes": genome,
-                                                                           "strand" + strand: genome,
-                                                                           genome + "_node": nodes_count[genome][
-                                                                               chromosome],
-                                                                           genome + "_position":
-                                                                               position_count[genome][chromosome][
-                                                                                   "current_position"]
-                                                                           }
-                                                        tmp_position_min = csv_nodes_lines[tmp_node_id][
-                                                            csv_fields_index["position_min"]]
-                                                        tmp_position_max = csv_nodes_lines[tmp_node_id][
-                                                            csv_fields_index["position_max"]]
-                                                        if position_count[genome][chromosome][
-                                                            "current_position"] < tmp_position_min:
-                                                            dic_node_update["position_min"] = \
-                                                            position_count[genome][chromosome]["current_position"]
-                                                        if position_count[genome][chromosome][
-                                                            "current_position"] > tmp_position_max:
-                                                            dic_node_update["position_max"] = \
-                                                            position_count[genome][chromosome]["current_position"]
-                                                        csv_nodes_lines[tmp_node_id] = update_csv_line(csv_fields_index,
-                                                                                                       dic_node_update,
-                                                                                                       csv_nodes_lines[
-                                                                                                           tmp_node_id])
+            for number, chromosome in enumerate(chromosomes_to_process, 1):
+                chromosome_paths = paths_by_chromosome.get(chromosome, [])
+                if not chromosome_paths:
+                    continue
+                label = f"Chromosome {chromosome} ({number}/{len(chromosomes_to_process)})"
+                processed_genomes.update(genome for _, genome in chromosome_paths)
 
-                                                    else:
-                                                        if ref_node not in ref_nodes_dic:
-                                                            ref_nodes_dic[ref_node] = {}
-                                                        if genome + "-" + chromosome not in ref_nodes_dic[ref_node]:
-                                                            ref_nodes_dic[ref_node][genome + "-" + chromosome] = 2
-                                                        else:
-                                                            ref_nodes_dic[ref_node][genome + "-" + chromosome] += 1
-                                                        node = node + "_" + str(
-                                                            ref_nodes_dic[ref_node][genome + "-" + chromosome])
+                # ---- Pass 2: decode the paths ----
+                steps_path = f"{tmp_dir}/steps"
+                step_counts[:] = 0
+                with progress_bar(f"{label} - paths", len(chromosome_paths)) as progress:
+                    path_infos = decode_paths(
+                        gfa, chromosome_paths, genome_codes, segments, steps_path,
+                        step_counts, progress)
+                total_steps = sum(step_count for _, step_count, _, _ in path_infos)
+                if not total_steps:
+                    continue
 
-                                                        if node in nodes_set:
-                                                            tmp_node_id = dic_batch_nodes_index[node]
-                                                            dic_node_update = {"genomes": genome,
-                                                                               "strand" + strand: genome,
-                                                                               genome + "_node": nodes_count[genome][
-                                                                                   chromosome],
-                                                                               genome + "_position":
-                                                                                   position_count[genome][chromosome][
-                                                                                       "current_position"]
-                                                                               }
-                                                            tmp_position_min = csv_nodes_lines[tmp_node_id][
-                                                                csv_fields_index["position_min"]]
-                                                            tmp_position_max = csv_nodes_lines[tmp_node_id][
-                                                                csv_fields_index["position_max"]]
-                                                            if position_count[genome][chromosome][
-                                                                "current_position"] < tmp_position_min:
-                                                                dic_node_update["position_min"] = \
-                                                                position_count[genome][chromosome]["current_position"]
-                                                            if position_count[genome][chromosome][
-                                                                "current_position"] > tmp_position_max:
-                                                                dic_node_update["position_max"] = \
-                                                                position_count[genome][chromosome]["current_position"]
-                                                            csv_nodes_lines[tmp_node_id] = update_csv_line(
-                                                                csv_fields_index, dic_node_update,
-                                                                csv_nodes_lines[tmp_node_id])
-                                                        else:
-                                                            if strand == "P":
-                                                                dic_node = {"id": node_id, "name": node,
-                                                                            "genomes": [genome], "max": 1,
-                                                                            "strandP": [genome], "strandM": [],
-                                                                            "ref_node": ref_node,
-                                                                            genome + "_node": nodes_count[genome][
-                                                                                chromosome], genome + "_position":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"], "size": size,
-                                                                            "chromosome": chromosome, "position_min":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"], "position_max":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"]}
-                                                            else:
-                                                                dic_node = {"id": node_id, "name": node,
-                                                                            "genomes": [genome], "max": 1,
-                                                                            "strandM": [genome], "strandP": [],
-                                                                            "ref_node": ref_node,
-                                                                            genome + "_node": nodes_count[genome][
-                                                                                chromosome], genome + "_position":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"], "size": size,
-                                                                            "chromosome": chromosome, "position_min":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"], "position_max":
-                                                                                position_count[genome][chromosome][
-                                                                                    "current_position"]}
-                                                            csv_nodes_lines.append(
-                                                                create_node_csv_line(csv_fields_index, dic_node))
-                                                            dic_batch_nodes_index[node] = batch_node_id
-                                                            dic_nodes_id[node] = node_id
-                                                            node_id += 1
-                                                            batch_node_id += 1
-                                                            nodes_set.add(node)
-                                                            # Update max on the ref node
-                                                            tmp_node_ref_id = dic_batch_nodes_index[prefix_ref_node]
-                                                            tmp_max = csv_nodes_lines[tmp_node_ref_id][
-                                                                csv_fields_index["max"]]
-                                                            csv_nodes_lines[tmp_node_ref_id] = update_csv_line(
-                                                                csv_fields_index, {"max": tmp_max + 1},
-                                                                csv_nodes_lines[tmp_node_ref_id])
+                # ---- Pass 3: nodes, batch by batch ----
+                first_node_id = next_id
+                max_position_mean = 0
+                with progress_bar(f"{label} - nodes", total_steps) as progress:
+                    batch_count = split_into_batches(
+                        steps_path, path_infos, segments, step_counts, batch_size, tmp_dir)
 
-                                            nodes_count[genome][chromosome] += 1
-                                            position_count[genome][chromosome]["current_position"] += size
-                                            # compute relations
-                                            if compute_relations_batch:
-                                                if i > 0:
-                                                    previous_node_relation = node_relation
-                                                if node in relations_repeat_nodes:
-                                                    if genome + "-" + chromosome in relations_repeat_nodes[node]:
-                                                        relations_repeat_nodes[node][genome + "-" + chromosome] += 1
-                                                        node_relation = node + "_" + str(
-                                                            relations_repeat_nodes[node][genome + "-" + chromosome])
-                                                    else:
-                                                        relations_repeat_nodes[node][genome + "-" + chromosome] = 1
-                                                        node_relation = node
-                                                else:
-                                                    relations_repeat_nodes[node] = {genome + "-" + chromosome: 1}
-                                                    node_relation = node
-                                                if i > 0 and previous_node_relation + "->" + node_relation not in set_relations:
-                                                    set_relations.add(previous_node_relation + "->" + node_relation)
-                                                    relations_writer.writerow([dic_nodes_id[previous_node_relation],
-                                                                               dic_nodes_id[node_relation], "gfa_link"])
-                                bar2.update(1)
-                        ligne = file.readline()
-                nodes_list = None
-                # Flow computing
-                chromosomes_stats[c]["nodes_number"] += len(nodes_set)
-                logger.info("\nSize of elements to create into csv : " + str(len(csv_nodes_lines)))
-                for line in csv_nodes_lines:
-                    line[csv_fields_index["flow"]] = len(line[csv_fields_index["genomes"]]) / len(
-                        set_all_genomes) if len(set_all_genomes) > 0 else 0
-                    for idx in [csv_fields_index["genomes"], csv_fields_index["strandP"], csv_fields_index["strandM"]]:
-                        line[idx] = ";".join(line[idx])
+                    for batch in range(batch_count):
+                        records = read_and_delete(f"{tmp_dir}/b{batch}", STEP_DTYPE)
+                        if not len(records):
+                            continue
+                        records, copies, node_starts = sort_steps_by_node(records)
+                        save_node_ids(records, node_starts, next_id, batch_size, tmp_dir)
+                        batch_max = write_node_rows(
+                            nodes_file, records, copies, node_starts, next_id, chromosome,
+                            segments, layout, chromosome_file, chromosome_prefix, progress)
+                        max_position_mean = max(max_position_mean, batch_max)
+                        next_id += len(node_starts)
+                        # Free the batch before loading the next one
+                        del records, copies, node_starts
 
-                    values_position = [v for v in line[csv_fields_index["flow"] + 1:-1:2] if v is not None]
-                    chrom = line[csv_fields_index["chromosome"]]
-                    values_node = [v for v in line[csv_fields_index["flow"] + 2:-1:2] if v is not None]
-                    position_mean = int(sum(values_position) / len(values_position)) if len(values_position) > 0 else 0
-                    line[csv_fields_index["position_mean"]] = position_mean
-                    if position_mean > chromosomes_stats[chrom]["max_position_mean"]:
-                        chromosomes_stats[chrom]["max_position_mean"] = position_mean
-                nodes_writer.writerows(csv_nodes_lines)
-                csv_nodes_lines = []
-                batch_node_id = 0
-                dic_batch_nodes_index = {}
+                node_count = next_id - first_node_id
+                total_nodes += node_count
+                chromosomes_stats[chromosome]["nodes_number"] += node_count
+                chromosomes_stats[chromosome]["max_position_mean"] = max_position_mean
 
-            total_relations += len(set_relations)
-        nodes_size_dic = None
-        logger.info("Csv creation is terminated\nTotal time : " + str(
-            time.time() - temps_depart) + "\nGenomes analysed : " + str(set_genome) + "\nNodes number : " + str(
-            total_nodes) + "\nRelations number : " + str(total_relations))
+                # ---- Pass 4: relations ----
+                chunk_count = (total_steps + batch_size - 1) // batch_size
+                with progress_bar(f"{label} - relations", chunk_count + batch_count) as progress:
+                    relation_count = write_relations(
+                        relations_file, path_infos, first_node_id, total_steps, batch_count,
+                        batch_size, tmp_dir, progress)
+                total_relations += relation_count
 
-    file.close()
-    logger.info("Treatment completed\nTotal time : " + str(time.time() - temps_depart))
-    return set_genome, chromosomes_stats
+                logger.info(f"{label} done - nodes: {node_count} - relations: {relation_count} - "
+                            f"total nodes: {total_nodes} - total relations: {total_relations} - "
+                            f"elapsed: {time.time() - start_time:.1f}s")
+
+    logger.info(f"Treatment completed - genomes: {processed_genomes} - nodes: {total_nodes} - "
+                f"relations: {total_relations} - total time: {time.time() - start_time:.1f}s")
+    return processed_genomes, chromosomes_stats
+
 
 
 def get_chromosome_annotation(annotation):
