@@ -170,7 +170,7 @@ def compute_reference_layout(
     ref_genome,
     genomic_scale=0.02,
     min_gap=50,
-    branch_gap=120
+    branch_gap=20
 ):
 
     # ---------------------------------------------------------
