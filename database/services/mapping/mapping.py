@@ -44,7 +44,9 @@ Selection is performed in three priority levels:
 
 1. Nodes meeting the query coverage threshold have the highest
    priority. They are ranked by decreasing query coverage, with
-   node coverage as a secondary criterion.
+   node coverage as a secondary criterion. For this step a minimal
+   kmer max is set to avoid selection of big nodes when searching
+   small query.
 
 2. Remaining medium and large nodes, together with small nodes
    having sufficient k-mer support, are ranked by decreasing
@@ -102,6 +104,207 @@ def select_seed_indices(
     query_coverage,
     valid_counts,
     node_sizes,
+    query_kmer_count,
+    k,
+    min_node_coverage,
+    min_query_coverage,
+    max_selected_seeds,
+    min_kmer_matches=2,
+    reference_node_size=150,
+    small_node_limit=155,
+    timings=False,
+):
+
+    empty = np.empty(0, dtype=np.int64)
+
+    if max_selected_seeds <= 0 or len(node_coverage) == 0:
+        return empty, empty
+
+    if query_kmer_count <= 0:
+        return empty, empty
+
+    # --------------------------------------------------------
+    # Adaptive query coverage threshold
+    # --------------------------------------------------------
+
+    min_query_matches = min(query_kmer_count, max(100,int(np.ceil(query_kmer_count * min_query_coverage / 100.0))))
+
+    adaptive_min_query_coverage = 100.0 * min_query_matches / query_kmer_count
+
+    # --------------------------------------------------------
+    # Initial candidate filtering
+    # --------------------------------------------------------
+
+    # Small nodes must contain at least min_query_matches
+    # distinct query k-mers.
+    small_nodes_mask = node_sizes < 1000
+
+    # --------------------------------------------------------
+    # Initial candidate filtering
+    # --------------------------------------------------------
+
+    count_mask = valid_counts >= min_kmer_matches
+
+    coverage_mask = (
+            (node_coverage >= min_node_coverage)
+            | (query_coverage >= adaptive_min_query_coverage)
+    )
+
+    candidate_mask = count_mask & coverage_mask
+
+    candidate_indices = np.flatnonzero(candidate_mask)
+
+    if len(candidate_indices) == 0:
+        return candidate_indices, empty
+
+    candidate_node_coverage = node_coverage[candidate_indices]
+    candidate_query_coverage = query_coverage[candidate_indices]
+    candidate_valid_counts = valid_counts[candidate_indices]
+    candidate_node_sizes = node_sizes[candidate_indices]
+
+    if timings:
+        print("\n--- DEBUG INITIAL FILTER ---")
+        print("Query unique k-mers:", query_kmer_count)
+        print("Original min_query_coverage:", min_query_coverage)
+        print("Adaptive min_query_coverage:", adaptive_min_query_coverage)
+        print("Adaptive min_query_matches:", min_query_matches)
+        print("Candidates:", len(candidate_indices))
+
+        print(
+            "Priority 1:",
+            np.sum(
+                candidate_query_coverage >= adaptive_min_query_coverage
+            )
+        )
+
+        print(
+            "Candidate indices hash:",
+            hash(candidate_indices.tobytes())
+        )
+
+        print(
+            "Candidate query coverage min/max:",
+            candidate_query_coverage.min(),
+            candidate_query_coverage.max()
+        )
+
+    # --------------------------------------------------------
+    # Priority 1: Query coverage
+    # --------------------------------------------------------
+
+    priority_mask = candidate_query_coverage >= adaptive_min_query_coverage
+
+    priority_indices = np.flatnonzero(priority_mask)
+
+    priority_order = np.lexsort((
+        -candidate_node_coverage[priority_indices],
+        -candidate_query_coverage[priority_indices],
+    ))
+
+    priority_indices = priority_indices[priority_order]
+    priority_indices = priority_indices[:max_selected_seeds]
+
+    remaining_slots = max_selected_seeds - len(priority_indices)
+
+    if remaining_slots <= 0:
+        return candidate_indices, priority_indices
+
+    # --------------------------------------------------------
+    # Calculate minimum k-mer support for small nodes
+    # --------------------------------------------------------
+
+    max_reference_kmers = reference_node_size - k + 1
+
+    min_kmer_count = int(np.ceil(max_reference_kmers * min_node_coverage / 100.0))
+
+    # --------------------------------------------------------
+    # Priority 2: Medium/large nodes + reliable small nodes
+    # --------------------------------------------------------
+
+    remaining_mask = ~priority_mask
+
+    large_nodes_mask = candidate_node_sizes >= small_node_limit
+
+    reliable_small_nodes_mask = (
+        (candidate_node_sizes < small_node_limit)
+        & (candidate_valid_counts >= min_kmer_count)
+    )
+
+    second_priority_mask = (
+        remaining_mask
+        & (large_nodes_mask | reliable_small_nodes_mask)
+    )
+
+    second_priority_indices = np.flatnonzero(second_priority_mask)
+
+    second_priority_order = np.argsort(candidate_node_coverage[second_priority_indices])[::-1]
+
+    second_priority_indices = second_priority_indices[second_priority_order]
+
+    selected_second = second_priority_indices[:remaining_slots]
+
+    remaining_slots -= len(selected_second)
+
+    if timings:
+        print("\n--- DEBUG PRIORITY 2 ---")
+        print("Priority 2 eligible:", np.sum(second_priority_mask))
+
+        print(
+            "Priority 2 indices hash:",
+            hash(np.flatnonzero(second_priority_mask).tobytes())
+        )
+
+    # --------------------------------------------------------
+    # Priority 3: Remaining small nodes
+    # --------------------------------------------------------
+
+    selected_third = empty
+
+    if remaining_slots > 0:
+
+        remaining_small_mask = remaining_mask& ~second_priority_mask
+
+
+        remaining_small_indices = np.flatnonzero(remaining_small_mask)
+
+        remaining_small_order = np.argsort(candidate_node_coverage[remaining_small_indices])[::-1]
+
+        remaining_small_indices = remaining_small_indices[remaining_small_order]
+
+        selected_third = remaining_small_indices[:remaining_slots]
+
+    # --------------------------------------------------------
+    # Final selection
+    # --------------------------------------------------------
+
+    if timings:
+        print("Selected second hash:",hash(selected_second.tobytes()))
+
+    selected_indices = np.concatenate((
+        priority_indices,
+        selected_second,
+        selected_third,
+    ))
+
+    if timings:
+        print("\n------------------------------------")
+        print(f"STEP 1 selected:           {len(priority_indices):,}")
+        print(f"STEP 2 selected:           {len(selected_second):,}")
+        print(f"STEP 3 selected:           {len(selected_third):,}")
+        print("------------------------------------")
+        print(
+            f"FINAL SELECTION:           "
+            f"{len(selected_indices):,}/{max_selected_seeds:,}"
+        )
+        print("====================================\n")
+
+    return candidate_indices, selected_indices
+
+def select_seed_indices_old(
+    node_coverage,
+    query_coverage,
+    valid_counts,
+    node_sizes,
     k,
     min_node_coverage,
     min_query_coverage,
@@ -140,6 +343,20 @@ def select_seed_indices(
     candidate_valid_counts = valid_counts[candidate_indices]
     candidate_node_sizes = node_sizes[candidate_indices]
 
+
+    print("\n--- DEBUG INITIAL FILTER ---")
+    print("min_query_coverage:", min_query_coverage)
+    print("Candidates:", len(candidate_indices))
+    print("Priority 1:", np.sum(
+        query_coverage[candidate_indices] >= min_query_coverage
+    ))
+
+    print("Candidate indices hash:",
+          hash(candidate_indices.tobytes()))
+
+    print("Candidate query coverage min/max:",
+          candidate_query_coverage.min() if len(candidate_indices) else None,
+          candidate_query_coverage.max() if len(candidate_indices) else None)
     # --------------------------------------------------------
     # Priority 1: Query coverage
     # --------------------------------------------------------
@@ -203,7 +420,11 @@ def select_seed_indices(
 
     remaining_slots -= len(selected_second)
 
+    print("\n--- DEBUG PRIORITY 2 ---")
+    print("Priority 2 eligible:", np.sum(second_priority_mask))
 
+    print("Priority 2 indices hash:",
+          hash(np.flatnonzero(second_priority_mask).tobytes()))
     # --------------------------------------------------------
     # Priority 3: Remaining small nodes
     # --------------------------------------------------------
@@ -231,7 +452,8 @@ def select_seed_indices(
     # --------------------------------------------------------
     # Final selection
     # --------------------------------------------------------
-
+    print("Selected second hash:",
+          hash(selected_second.tobytes()))
     selected_indices = np.concatenate((
         priority_indices,
         selected_second,
@@ -370,7 +592,6 @@ def get_seeds(
         k=k,
         canonical=canonical,
     )
-
     t_query = time.perf_counter() - t0
 
     if not query.has_kmers:
@@ -445,11 +666,24 @@ def get_seeds(
 
     t0 = time.perf_counter()
 
+    # candidate_indices, selected_indices = select_seed_indices(
+    #     node_coverage=node_coverage,
+    #     query_coverage=query_coverage,
+    #     valid_counts=valid_counts,
+    #     node_sizes=valid_sizes,
+    #     k=k,
+    #     min_node_coverage=min_node_coverage,
+    #     min_query_coverage=min_query_coverage,
+    #     max_selected_seeds=max_selected_seeds,
+    #     timings=timings,
+    # )
+
     candidate_indices, selected_indices = select_seed_indices(
         node_coverage=node_coverage,
         query_coverage=query_coverage,
         valid_counts=valid_counts,
         node_sizes=valid_sizes,
+        query_kmer_count=len(unique_query_kmer_codes),
         k=k,
         min_node_coverage=min_node_coverage,
         min_query_coverage=min_query_coverage,
@@ -697,55 +931,6 @@ def get_seeds(
 
 
 """
-Disjoint-set data structure used to build genomic clusters with Union-Find algorithm.
-
-Each physical Neo4j Node occurrence is represented by
-its unique occurrence name.
-"""
-# class UnionFind:
-#
-#
-#     def __init__(self, elements):
-#
-#         self.parent = {
-#             element: element
-#             for element in elements
-#         }
-#
-#         self.rank = {
-#             element: 0
-#             for element in elements
-#         }
-#
-#     def find(self, element):
-#
-#         if self.parent[element] != element:
-#             self.parent[element] = self.find(
-#                 self.parent[element]
-#             )
-#
-#         return self.parent[element]
-#
-#     def union(self, element_a, element_b):
-#
-#         root_a = self.find(element_a)
-#         root_b = self.find(element_b)
-#
-#         if root_a == root_b:
-#             return
-#
-#         if self.rank[root_a] < self.rank[root_b]:
-#             root_a, root_b = root_b, root_a
-#
-#         self.parent[root_b] = root_a
-#
-#         if self.rank[root_a] == self.rank[root_b]:
-#             self.rank[root_a] += 1
-
-
-
-
-"""
 Merge genome clusters based on their shared occurrence IDs.
 
 Two clusters are merged when the number of shared occurrences,
@@ -870,6 +1055,233 @@ def merge_clusters_by_overlap(genome_clusters, min_overlap=0.10):
     return list(merged_clusters.values())
 
 """
+Infer the most likely haplotype from a cluster of syntenic nodes.
+
+Parameters
+----------
+cluster_nodes : list
+    Ordered list of node dictionaries.
+    Each node must contain a 'genomes' list holding haplotype IDs.
+
+weights : dict, optional
+    Weights used to combine the different metrics.
+
+tie_tolerance : float
+    Tolerance used to identify tied candidates.
+
+Returns
+-------
+dict
+    Best haplotype, confidence, coverage, continuity,
+    dominance, specificity and ranked candidates.
+"""
+def infer_haplotype_from_synteny(
+    cluster_nodes,
+    weights=None,
+    tie_tolerance=1e-6,
+):
+
+
+    if weights is None:
+        weights = {
+            "coverage": 0.40,
+            "continuity": 0.30,
+            "dominance": 0.20,
+            "specificity": 0.10,
+        }
+
+    empty_result = {
+        "best_haplotype": [],
+        "confidence": 0.0,
+        "margin": 0.0,
+        "coverage": 0.0,
+        "continuity": 0.0,
+        "dominance": 0.0,
+        "specificity": 0.0,
+        "candidates": [],
+    }
+
+    if not cluster_nodes:
+        return empty_result
+
+    # --------------------------------------------------------
+    # 1. Extract haplotypes from each node.
+    # --------------------------------------------------------
+
+    # Sort nodes by their genomic position.
+    ordered_nodes = sorted(
+        cluster_nodes,
+        key=lambda node: (
+            node.get("position_mean") is None,
+            node.get("position_mean")
+            if node.get("position_mean") is not None
+            else 0,
+        ),
+    )
+
+    node_haplotypes = []
+
+    for node in ordered_nodes:
+
+        genomes = node.get("genomes", [])
+
+        if isinstance(genomes, str):
+            genomes = [genomes]
+
+        node_haplotypes.append(list(genomes))
+
+    # All candidate haplotypes.
+    candidate_haplotypes = set()
+
+    for haplotypes in node_haplotypes:
+        candidate_haplotypes.update(haplotypes)
+
+    if not candidate_haplotypes:
+        return empty_result
+
+    n_nodes = len(node_haplotypes)
+
+    # --------------------------------------------------------
+    # 2. Evaluate each candidate haplotype.
+    # --------------------------------------------------------
+
+    results = []
+
+    for haplotype in candidate_haplotypes:
+
+        presence = [
+            haplotype in haplotypes
+            for haplotypes in node_haplotypes
+        ]
+
+        # ----------------------------------------
+        # Coverage
+        # ----------------------------------------
+
+        coverage = (
+            sum(presence) / n_nodes
+        )
+
+        # ----------------------------------------
+        # Continuity
+        # ----------------------------------------
+
+        if n_nodes > 1:
+
+            continuous_transitions = sum(
+                presence[i] and presence[i + 1]
+                for i in range(n_nodes - 1)
+            )
+
+            continuity = continuous_transitions / (n_nodes - 1)
+
+        else:
+            continuity = coverage
+
+        # ----------------------------------------
+        # Dominance
+        # ----------------------------------------
+
+        dominance_values = []
+
+        for haplotypes in node_haplotypes:
+
+            if haplotypes:
+
+                frequency = (
+                    haplotypes.count(haplotype) / len(haplotypes)
+                )
+
+                dominance_values.append(frequency)
+
+            else:
+                dominance_values.append(0.0)
+
+        dominance = sum(dominance_values) / n_nodes
+
+        # ----------------------------------------
+        # Specificity
+        # ----------------------------------------
+
+        nodes_containing_haplotype = [
+            haplotypes
+            for haplotypes in node_haplotypes
+            if haplotype in haplotypes
+        ]
+
+        if nodes_containing_haplotype:
+
+            specific_nodes = sum(
+                len(set(haplotypes)) == 1
+                for haplotypes in nodes_containing_haplotype
+            )
+
+            specificity = (
+                specific_nodes / len(nodes_containing_haplotype)
+            )
+
+        else:
+            specificity = 0.0
+
+        # ----------------------------------------
+        # Weighted score
+        # ----------------------------------------
+
+        score = (
+            weights["coverage"] * coverage
+            + weights["continuity"] * continuity
+            + weights["dominance"] * dominance
+            + weights["specificity"] * specificity
+        )
+
+        results.append({
+            "haplotype": haplotype,
+            "score": float(score),
+            "coverage": float(coverage),
+            "continuity": float(continuity),
+            "dominance": float(dominance),
+            "specificity": float(specificity),
+        })
+
+    # --------------------------------------------------------
+    # 3. Rank candidates.
+    # --------------------------------------------------------
+
+    results.sort(
+        key=lambda x: x["score"],
+        reverse=True,
+    )
+
+    best_score = results[0]["score"]
+
+    best_haplotypes = [
+        candidate["haplotype"]
+        for candidate in results
+        if abs(candidate["score"] - best_score) <= tie_tolerance
+    ]
+
+    second_score = (
+        results[1]["score"]
+        if len(results) > 1 else 0.0
+    )
+
+    margin = best_score - second_score
+
+    best_candidate = results[0]
+
+    return {
+        "best_haplotype": best_haplotypes,
+        "confidence": float(best_score),
+        "margin": float(margin),
+        "coverage": best_candidate["coverage"],
+        "continuity": best_candidate["continuity"],
+        "dominance": best_candidate["dominance"],
+        "specificity": best_candidate["specificity"],
+        "candidates": results,
+    }
+
+
+"""
 Calculate a global synteny score for a cluster of Seeds.
 
 The procedure:
@@ -897,9 +1309,12 @@ def calculate_cluster_synteny(
     total_query_kmer_count,
     max_kmer_distance=20,
 ):
-
     if not seeds:
-        return 0.0
+        return {
+            "synteny": 0.0,
+            "synteny_nodes": [],
+            "anchors": [],
+        }
 
     # --------------------------------------------------------
     # Collect anchors from all Seeds.
@@ -923,7 +1338,11 @@ def calculate_cluster_synteny(
             })
 
     if not candidates:
-        return 0.0
+        return {
+            "synteny": 0.0,
+            "synteny_nodes": [],
+            "anchors": [],
+        }
 
     # --------------------------------------------------------
     # Keep the best anchor for each query position.
@@ -948,7 +1367,11 @@ def calculate_cluster_synteny(
     )
 
     if len(selected_anchors) < 2:
-        return 0.0
+        return {
+            "synteny": 0.0,
+            "synteny_nodes": [],
+            "anchors": [],
+        }
 
     # --------------------------------------------------------
     # Reconstruct virtual node coordinates.
@@ -1028,155 +1451,20 @@ def calculate_cluster_synteny(
         max_kmer_distance,
         total_query_kmer_count
     )
+    # --------------------------------------------------------
+    # Extract nodes participating in the selected synteny.
+    # --------------------------------------------------------
 
-    return float(synteny)
-#
-# def calculate_cluster_synteny_old(
-#     seeds,
-#     max_kmer_distance=20,
-# ):
-#
-#
-#     if not seeds:
-#         return 0.0
-#
-#     # --------------------------------------------------------
-#     # Collect anchors from all Seeds.
-#     # --------------------------------------------------------
-#
-#     candidates = []
-#
-#     for seed in seeds:
-#
-#         if seed.anchor_query.size == 0:
-#             continue
-#
-#         for i in range(seed.anchor_query.size):
-#
-#             candidates.append({
-#                 "query": int(seed.anchor_query[i]),
-#                 "node": int(seed.anchor_node[i]),
-#                 "orientation": int(seed.anchor_orientation[i]),
-#                 "seed_id": seed.sequence_id,
-#                 "anchor_score": seed.anchor_scores[i]
-#             })
-#
-#     if not candidates:
-#         return 0.0
-#
-#     # --------------------------------------------------------
-#     # Keep the best anchor for each query position.
-#     # --------------------------------------------------------
-#
-#     best_anchors = {}
-#
-#     for anchor in candidates:
-#         query_position = anchor["query"]
-#         previous = best_anchors.get(query_position)
-#
-#         if previous is None:
-#             best_anchors[query_position] = anchor
-#
-#         elif anchor["anchor_score"] > previous["anchor_score"]:
-#             best_anchors[query_position] = anchor
-#
-#     selected_anchors = list(best_anchors.values())
-#
-#     if len(selected_anchors) < 2:
-#         return 0.0
-#
-#     # --------------------------------------------------------
-#     # Group anchors by Seed.
-#     # --------------------------------------------------------
-#
-#     seed_anchors = {}
-#
-#     for anchor in selected_anchors:
-#         seed_id = anchor["seed_id"]
-#         seed_anchors.setdefault(seed_id,[],).append(anchor)
-#
-#     # --------------------------------------------------------
-#     # Determine the order of Seeds.
-#     #
-#     # Seeds are ordered according to the median position
-#     # of their retained anchors in the Query.
-#     # --------------------------------------------------------
-#
-#     seed_order = sorted(
-#         seed_anchors,
-#         key=lambda seed_id: np.median([
-#             anchor["query"]
-#             for anchor in seed_anchors[seed_id]
-#         ]),
-#     )
-#
-#     # --------------------------------------------------------
-#     # Build virtual concatenated Seed coordinates.
-#     #
-#     # Each Seed occupies a separate coordinate interval.
-#     # --------------------------------------------------------
-#
-#     seed_lookup = {
-#         seed.sequence_id: seed
-#         for seed in seeds
-#     }
-#
-#     anchor_query = []
-#     anchor_node = []
-#     anchor_orientation = []
-#
-#     offset = 0
-#
-#     for seed_id in seed_order:
-#
-#         anchors = seed_anchors[seed_id]
-#
-#         seed = seed_lookup[seed_id]
-#
-#         # Determine the virtual interval size.
-#         seed_size = (
-#             int(np.max(seed.anchor_node)) + 1
-#             if seed.anchor_node.size > 0
-#             else 0
-#         )
-#
-#         for anchor in anchors:
-#             anchor_query.append(anchor["query"])
-#             anchor_node.append(offset + anchor["node"])
-#             anchor_orientation.append(anchor["orientation"])
-#
-#         offset += seed_size
-#
-#     # --------------------------------------------------------
-#     # Convert to contiguous NumPy arrays.
-#     # --------------------------------------------------------
-#
-#     anchor_query = np.ascontiguousarray(
-#         anchor_query,
-#         dtype=np.int64,
-#     )
-#
-#     anchor_node = np.ascontiguousarray(
-#         anchor_node,
-#         dtype=np.int64,
-#     )
-#
-#     anchor_orientation = np.ascontiguousarray(
-#         anchor_orientation,
-#         dtype=np.int8,
-#     )
-#
-#     # --------------------------------------------------------
-#     # Calculate global synteny.
-#     # --------------------------------------------------------
-#     synteny, _ = calculate_chains_numba(
-#         anchor_query,
-#         anchor_node,
-#         anchor_orientation,
-#         max_kmer_distance,
-#     )
-#
-#     return float(synteny)
+    synteny_nodes = list(dict.fromkeys(
+        anchor["node"] for anchor in selected_anchors
+    ))
+
+    return {
+        "synteny": float(synteny),
+        "synteny_nodes": synteny_nodes,
+        "anchors": selected_anchors,
+    }
+
 
 
 """
@@ -1259,11 +1547,12 @@ def cluster_selected_seeds(
 
     if max_distance is None or max_distance < 0:
         if max_distance is None:
-            min_d = min(len(query.sequence), 1000)
+            min_d = min(len(query.sequence), 2000)
             max_distance = max(min_d, 0.1 * len(query.sequence))
+            max_distance = min(len(query.sequence), 100000)
         else:
             raise ValueError("max_distance must be >= 0.")
-
+    logger.debug(f"Clustering selected seeds with max distance {max_distance}.")
     if min_nodes < 1:
         raise ValueError("min_nodes must be >= 1.")
 
@@ -1499,10 +1788,22 @@ def cluster_selected_seeds(
                 if sequence_id in selected_seeds
             ]
             total_query_kmer_count = len(query.sequence) - query.k + 1
-            region_score = calculate_cluster_synteny(
+
+            synteny_result = calculate_cluster_synteny(
                 seeds=cluster_seeds,
-                total_query_kmer_count = total_query_kmer_count,
+                total_query_kmer_count=total_query_kmer_count,
                 max_kmer_distance=max_kmer_distance,
+            )
+
+            region_score = synteny_result["synteny"]
+
+            # Filter low synteny score
+            if region_score < min_synteny_score:
+                continue
+
+            # Infer the most likely haplotype from cluster nodes.
+            haplotype_result = infer_haplotype_from_synteny(
+                cluster_nodes=cluster_nodes,
             )
 
             #Filter low synteny score
@@ -1642,7 +1943,7 @@ def cluster_selected_seeds(
                 "genome_positions": genome_positions,
 
                 "nodes": occurrence_names,
-
+                "haplotype_inference": haplotype_result,
                 # Region k-mer information.
                 "n_kmers": int(n_kmers),
                 "query_kmer_coverage": float(query_kmer_coverage),
@@ -1663,6 +1964,7 @@ def cluster_selected_seeds(
                 "n_shared_kmers": int(n_shared_kmers),
                 "position_min": region_position_min,
                 "position_max": region_position_max,
+                "best_haplotype": region["haplotype_inference"]["best_haplotype"]
             })
 
             chromosome_stats[chromosome]["n_regions"] += 1
@@ -1708,6 +2010,7 @@ def cluster_selected_seeds(
                 f"nodes={region['n_nodes']}, "
                 f"n_kmers={region['n_kmers']}, "
                 f"total size={region['total_size']}, "
+                f"best haplotypes={region['best_haplotype']}, "
                 f"query_kmer_coverage="
                 f"{region['query_kmer_coverage']:.2f}%, "
                 f"shared_kmers={region['n_shared_kmers']}, "
@@ -1831,12 +2134,12 @@ among all genomes represented in the region.
 """
 def find_regions(
     seq: str,
-    k: int = 13,
+    k: int = 15,
     canonical: bool = True,
-    min_node_coverage: float = 20,
-    min_query_coverage: float = 20,
+    min_node_coverage: float = 10,
+    min_query_coverage: float = 2,
     min_node_size: int = None,
-    max_selected_seeds: int = 1000,
+    max_selected_seeds: int = None,
     max_distance: int = None,
     min_nodes: int = 1,
     min_synteny_score=0.1,
@@ -1847,6 +2150,10 @@ def find_regions(
 
 
     t_total = time.perf_counter()
+
+    if not max_selected_seeds:
+        max_selected_seeds = int(min(0.1*len(seq),10000))
+    logger.debug(f"kmer size: {k}, max selected seeds: {max_selected_seeds}")
 
     # --------------------------------------------------------
     # Detect candidate seeds.
@@ -1867,7 +2174,7 @@ def find_regions(
 
     if query is None or not selected_seeds:
         logger.info("No selected seeds found.")
-        return [], selected_seeds, all_seeds, query
+        return [], selected_seeds, all_seeds
 
     # --------------------------------------------------------
     # Cluster physical occurrences into genomic regions.

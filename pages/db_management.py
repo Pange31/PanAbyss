@@ -34,7 +34,7 @@ def list_gfa_files():
     """Return all .gfa files in the annotation directory."""
     return sorted([
         f for f in os.listdir(GFA_DIR)
-        if f.lower().endswith(('.gfa'))
+        if f.lower().endswith(('.gfa')) or f.lower().endswith(('.gfa.gz'))
     ])
 
 

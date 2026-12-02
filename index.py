@@ -9,6 +9,7 @@ Created on Wed Jul  2 12:06:35 2025
 from dash import Dash, dcc, html, Input, Output, State, ctx,no_update, exceptions
 import dash_bootstrap_components as dbc
 import dash_auth
+from dash.exceptions import PreventUpdate
 
 from app import *
 
@@ -23,6 +24,7 @@ import pages.db_management as db_management
 import pages.about as about
 import pages.gwas_management as gwas_management
 import pages.phylo_management as phylo_management
+import pages.mapping as mapping
 from pathlib import Path
 
 from database.services.neo4j_requests import *
@@ -34,6 +36,7 @@ import logging
 from sqlite_gwas_requests import *
 from sqlite_management_requests import init_management_db
 from sqlite_phylo_requests import *
+from sqlite_mapping_requests import *
 from scripts.update_retrocompatibility import *
 
 app.config.suppress_callback_exceptions = True
@@ -66,6 +69,7 @@ start_container()
 init_gwas_db()
 init_phylo_db()
 init_management_db()
+init_mapping_db()
 
 if SERVER_MODE and ADMIN_MODE:
     USERS = get_users()
@@ -78,6 +82,7 @@ else:
 tabs = [
     dcc.Tab(label='Home', value='/', className='custom-tab', selected_className='custom-tab--selected'),
     dcc.Tab(label='Shared regions discovery', value='/gwas', className='custom-tab', selected_className='custom-tab--selected'),
+    dcc.Tab(label='Mapping', value='/mapping', className='custom-tab', selected_className='custom-tab--selected'),
     dcc.Tab(label='Phylogenetic tree', value='/phylogenetic', className='custom-tab', selected_className='custom-tab--selected'),
     dcc.Tab(label='Sequences', value='/sequences', className='custom-tab', selected_className='custom-tab--selected'),
     dcc.Tab(label='About', value='/about', className='custom-tab', selected_className='custom-tab--selected'),
@@ -111,6 +116,8 @@ app.layout = html.Div([
     dcc.Store(id="db-management-load-annotations-trigger", storage_type="memory"),
     dcc.Store(id="db-management-job-trigger",storage_type="memory"),
     dcc.Store(id='query-params-store',storage_type="memory"),
+    dcc.Store(id="mapping-job-store", storage_type="session"),
+    dcc.Store(id="mapping-results-store", storage_type="session"),
 
     html.Div(
         children=[
@@ -176,7 +183,9 @@ app.validation_layout = html.Div([
     dcc.Store(id='sequences-page-store'),
     dcc.Store(id='db-management-job-trigger'),
     dcc.Store(id="db-management-page-store", data={}, storage_type="memory"),
-    dcc.Store(id='query-params-store')
+    dcc.Store(id='query-params-store'),
+    dcc.Store(id="mapping-job-store", storage_type="session"),
+    dcc.Store(id="mapping-results-store", storage_type="session"),
 ])
 
 import callbacks.phylogenetic_callbacks
@@ -186,7 +195,7 @@ import callbacks.db_management_callbacks
 import callbacks.about_callbacks
 import callbacks.gwas_management_callbacks
 import callbacks.phylo_management_callbacks
-
+import callbacks.mapping_callbacks
 
 
 @app.callback(
@@ -284,29 +293,82 @@ def close_toast(_):
 
     return style, True
 
-@app.callback(
-    Output('tabs-navigation', 'value',allow_duplicate=True),
-    Input('url', 'pathname'),
-    prevent_initial_call=True,
-)
-def sync_tabs_with_url(pathname):
-    """
-    Synchronis current selected tab with the current path.
-    """
-    if pathname is None:
-        return '/'
-    return pathname
+# @app.callback(
+#     Output('tabs-navigation', 'value',allow_duplicate=True),
+#     Input('url', 'pathname'),
+#     prevent_initial_call=True,
+# )
+# def sync_tabs_with_url(pathname):
+#     """
+#     Synchronis current selected tab with the current path.
+#     """
+#     if pathname is None:
+#         return '/'
+#     return pathname
+#
+#
+# @app.callback(
+#     Output('url', 'pathname'),
+#     Input('tabs-navigation', 'value'),
+#     prevent_initial_call=True,
+#     allow_duplicate=True
+# )
+# def update_url_from_tab(tab_value):
+#     return tab_value
 
+# @app.callback(
+#     Output('tabs-navigation', 'value',allow_duplicate=True),
+#     Output('url', 'pathname',allow_duplicate=True),
+#     Input('tabs-navigation', 'value'),
+#     Input('url', 'pathname'),
+#     prevent_initial_call=True
+# )
+# def synchronize_navigation(tab_value, pathname):
+#
+#     triggered = ctx.triggered_id
+#
+#     # Tabs click
+#     if triggered == "tabs-navigation":
+#         if tab_value is not None:
+#             return tab_value, tab_value
+#         return no_update, no_update
+#
+#     # new URL
+#     elif triggered == "url":
+#         if pathname is not None:
+#             return pathname, no_update
+#         return no_update, no_update
+#
+#     return no_update, no_update
 
 @app.callback(
-    Output('url', 'pathname'),
+    Output('tabs-navigation', 'value', allow_duplicate=True),
+    Output('url', 'pathname', allow_duplicate=True),
+
     Input('tabs-navigation', 'value'),
-    prevent_initial_call=True,
-    allow_duplicate=True
-)
-def update_url_from_tab(tab_value):
-    return tab_value
+    Input('url', 'pathname'),
 
+    prevent_initial_call=True
+)
+def synchronize_navigation(tab_value, pathname):
+
+    triggered = ctx.triggered_id
+
+    if triggered == "tabs-navigation":
+
+        if not tab_value or tab_value == pathname:
+            raise PreventUpdate
+
+        return no_update, tab_value
+
+    elif triggered == "url":
+
+        if not pathname or pathname == tab_value:
+            raise PreventUpdate
+
+        return pathname, no_update
+
+    raise PreventUpdate
 
 #Function use in demo mode to retrieve default values
 def charger_demo_values():
@@ -333,6 +395,11 @@ def charger_demo_values():
     Input("url", "pathname")
 )
 def display_page(pathname):
+
+    print("\n========== DISPLAY PAGE ==========")
+    print("PATHNAME:", pathname)
+    print("TRIGGERED:", ctx.triggered)
+    print("==================================")
     demo_data = {}
     if pathname in ["/", "", None]:
         return home.layout(), demo_data
@@ -351,6 +418,8 @@ def display_page(pathname):
         return sequences.layout(), demo_data
     elif pathname == "/about":
         return about.layout(), demo_data
+    elif pathname == "/mapping":
+        return mapping.layout(), demo_data
     elif pathname == "/gwas_management":
         return gwas_management.layout(), demo_data
     elif pathname == "/phylogenetic_management":

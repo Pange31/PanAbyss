@@ -112,7 +112,7 @@ def on_click_load_gfa(n_clicks, checkbox_values, checkbox_ids, input_values, inp
     selected_files = [c_id['index'] for c_val, c_id in zip(checkbox_values, checkbox_ids) if c_val]
     if not selected_files:
         return html.Div("❌ Please select at least one GFA file before importing.", style=error_style), [no_update for _ in checkbox_ids]
-    invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa")]
+    invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa") and not f.lower().endswith(".gfa.gz")]
     if invalid_files:
         return html.Div(f"❌ Invalid file(s): {', '.join(invalid_files)}. Please select only .gfa files.",
                         style=error_style), [no_update for _ in checkbox_ids]
@@ -165,7 +165,7 @@ def on_click_csv_import(n_clicks, checkbox_values, checkbox_ids, input_values, i
     selected_files = [c_id['index'] for c_val, c_id in zip(checkbox_values, checkbox_ids) if c_val]
     if not selected_files:
         return html.Div("❌ Please select at least one GFA file before importing.", style=error_style), [no_update for _ in checkbox_ids]
-    invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa")]
+    invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa") and not f.lower().endswith(".gfa".gz)]
 
     if invalid_files:
         return html.Div(f"❌ Invalid file(s): {', '.join(invalid_files)}. Please select only .gfa files.",
@@ -751,7 +751,7 @@ def create_db_launch(trigger_data, data, children):
         start_time = time.time()
         if selected_files:
 
-            invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa")]
+            invalid_files = [f for f in selected_files if not f.lower().endswith(".gfa") and not f.lower().endswith(".gfa.gz")]
             if invalid_files:
                 data["create_db_status"] = "done"
                 data["db_creation_message"] = f"❌ Invalid file(s): {', '.join(invalid_files)}. Please select only .gfa files."
@@ -1178,11 +1178,11 @@ def delete_mapping_index_files(kmer_size, canonical):
         )
 
     # Do not delete the default index
-    if index_to_delete.get("default") is True:
-        raise ValueError(
-            "Cannot delete the default mapping index. "
-            "Please select another mapping index first."
-        )
+    # if index_to_delete.get("default") is True:
+    #     raise ValueError(
+    #         "Cannot delete the default mapping index. "
+    #         "Please select another mapping index first."
+    #     )
 
     deleted_count = 0
 
@@ -1192,14 +1192,17 @@ def delete_mapping_index_files(kmer_size, canonical):
         if not key.endswith("_filename") or not filename:
             continue
 
-        file_path = (MAPPING_INDEX_DIRECTORY / filename).resolve()
+        file_path = os.path.realpath(os.path.join(MAPPING_INDEX_DIRECTORY, filename))
 
         # Prevent deletion outside the index directory
-        if file_path.parent != MAPPING_INDEX_DIRECTORY.resolve():
+        base_directory = os.path.realpath(MAPPING_INDEX_DIRECTORY)
+        file_directory = os.path.dirname(os.path.realpath(file_path))
+
+        if file_directory != base_directory:
             raise ValueError(f"Invalid index file path: {filename}")
 
-        if file_path.is_file():
-            file_path.unlink()
+        if os.path.isfile(file_path):
+            os.remove(file_path)
             deleted_count += 1
 
     # Remove the corresponding JSON entry
