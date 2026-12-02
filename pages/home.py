@@ -20,6 +20,8 @@ import os
 import base64
 import logging
 
+from layout.layout  import *
+
 import urllib.parse
 
 
@@ -198,6 +200,30 @@ def compute_stylesheet(color_number, nodes_names=False, node_shape_as_circle=Fal
                 'border-color': 'black'
             }},
         ]
+
+    # ---------------------------------------------------------
+    # Reference layout: curved edges bypassing reference nodes
+    # ---------------------------------------------------------
+
+    stylesheet.extend([
+        {
+            "selector": ".reference-bypass-up",
+            "style": {
+                "curve-style": "unbundled-bezier",
+                "control-point-weights": [0.5],
+                "control-point-distances": [120]
+            }
+        },
+        {
+            "selector": ".reference-bypass-down",
+            "style": {
+                "curve-style": "unbundled-bezier",
+                "control-point-weights": [0.5],
+                "control-point-distances": [-120]
+            }
+        }
+    ])
+
     return stylesheet
 
 
@@ -1373,7 +1399,7 @@ def layout(data=None, initial_size_limit=10):
                                 options=[
                                     {'label': 'fcose', 'value': 'fcose'},
                                     {'label': 'dagre', 'value': 'dagre'},
-                                    {'label': 'preset', 'value': 'preset'}
+                                    {'label': 'reference', 'value': 'reference'},
                                 ],
                                 value='fcose',
                                 clearable=False,
@@ -2771,6 +2797,10 @@ def update_graph(selected_genomes, shared_mode, specifics_genomes, color_genomes
         if nodes != None and len(nodes) > 0:
             annotations = build_annotations(nodes, genes_color)
         #default layout is fcose
+        # --------------------------------------------------
+        # Layout selection
+        # --------------------------------------------------
+
         layout = {
             'name': 'fcose',
             'maxIterations': 100000,
@@ -2778,18 +2808,34 @@ def update_graph(selected_genomes, shared_mode, specifics_genomes, color_genomes
             'quality': "proof",
             'fit': True
         }
+
         if layout_choice:
-            match (layout_choice):
+            match layout_choice:
+                case "fcose":
+                    layout = {
+                        'name': 'fcose',
+                        'maxIterations': 100000,
+                        'maxSimulationTime': 5000,
+                        'quality': "proof",
+                        'fit': True
+                    }
+
                 case "dagre":
-                    layout = {'name': 'dagre',
-                              'rankDir': "RL",
-                              'nodeDimensionsIncludeLabels': True,
-                              'fit': True
-                              }
+                    layout = {
+                        'name': 'dagre',
+                        'rankDir': "RL",
+                        'nodeDimensionsIncludeLabels': True,
+                        'fit': True
+                    }
+
                 case "preset":
-                    layout = {'name': 'preset',
-                              'fit': True
-                              }
+                    layout = {
+                        'name': 'preset',
+                        'fit': True
+                    }
+
+                case "reference":
+                    elements, layout = compute_reference_layout(elements,ref_genome=genome)
         #displayed region construction:
         displayed_div = get_displayed_div(start_value, end_value, feature_name, feature_value)
         return (elements,f"{nodes_count} displayed nodes", message, annotations, stylesheet,
