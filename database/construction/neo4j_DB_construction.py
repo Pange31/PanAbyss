@@ -1265,6 +1265,50 @@ Notes
   generated node IDs continue from the last assigned ID.
 - The function may update the read_buffer_size configuration
   according to the maximum segment line length encountered.
+  
+Algorithm
+-----
+1. First pass: read segments and paths / walks
+    The GFA file is read once to:
+    - Extract the segments (`S` lines), their names and sizes. Segment sequences are written to `sequences.csv` at this stage, if sequence writing is enabled.
+    - Identify the paths / walks (`P` / `W` lines), their genomes and chromosomes, and store their file positions so they can be read again later.
+    - If the GFA file is compressed (`.gz`), copy the path / walk lines into an uncompressed temporary file to make later access faster.
+
+2. For each chromosome: decode paths / walks
+
+    - Using the information collected during the first pass, retrieve the paths / walks belonging 
+        to the current chromosome and each genome. Each line is read and split into smaller pieces to avoid loading an entire path into memory.
+    - Each piece is converted into a compact binary format. Every step is stored as a 4-byte integer 
+        containing the segment index and its orientation. These integers are written to a temporary file (`steps`).
+
+3. Distribute steps into buckets
+
+    - The binary file is read in blocks. The information for each step is reconstructed: 
+        segment, genome, orientation, chromosome position and order in the path.
+    - Steps are distributed into temporary files called buckets (`b0`, `b1`, etc.). 
+        All steps belonging to the same segment are stored in the same bucket.
+    - The number of buckets is calculated from the total number of occurrences of each segment (`step_counts`) 
+        and the `batch_size` parameter. The cumulative number of occurrences is used to assign each segment to a bucket. 
+        Each bucket therefore contains approximately `batch_size` steps, although this is not a strict limit: a frequently used segment can make a bucket larger.
+
+4. Create nodes
+
+    - Buckets are processed one at a time. The steps in each bucket are sorted by segment, genome and path order.
+    - This sorting makes it possible to identify the different copies of each segment. For a given segment, the nth 
+        time a genome visits it corresponds to the nth node copy.
+    - A unique ID is assigned to each node. The mapping between each original step and its node ID is also 
+        saved in temporary files (`t0`, `t1`, etc.). This information is needed later to create the relations.
+    - Node properties are calculated (original segment, number of copies, genomes, orientations, positions, etc.),
+        and the resulting rows are written to `nodes.csv`.
+    - Once a bucket has been processed, its temporary file is deleted to free memory and disk space.
+
+5. Create relations
+
+    - The temporary `t` files are read to retrieve the node IDs in the original order of the steps in the paths / walks.
+    - Relations are created between the nodes corresponding to consecutive steps in each path / walk.
+        No relation is created between the end of one path and the beginning of the next.
+    - Relations are grouped into temporary buckets (`r0`, `r1`, etc.), and duplicate relations are removed.
+    - The final relations are written to `relations.csv`. The temporary files are then deleted.
 """
 @require_authorization
 def load_gfa_data_to_csv(gfa_file_name, import_dir="./data/import", chromosome_file=None,

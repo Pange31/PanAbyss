@@ -696,8 +696,7 @@ def decode_paths(gfa, chromosome_paths, genome_codes, segments, steps_path,
                 step_count += len(indexes)
                 path_length += int(segments.sizes[indexes].sum())
 
-            path_infos.append(
-                (genome_codes[genome], step_count, state["position"], state["rank"]))
+            path_infos.append((genome_codes[genome], step_count, state["position"], state["rank"]))
             state["position"] += path_length
             state["rank"] += step_count
             progress.update()
@@ -725,9 +724,11 @@ def split_into_batches(steps_path, path_infos, segments, step_counts, batch_size
         for genome_code, path_step_count, position, rank in path_infos:
             done = 0
             while done < path_step_count:
+                # Read the next chunk of steps.
                 count = min(batch_size, path_step_count - done)
                 encoded = np.fromfile(steps_file, dtype="<u4", count=count)
 
+                # Decode steps and initialize their records.
                 records = np.empty(len(encoded), dtype=STEP_DTYPE)
                 records["seg"] = encoded >> 1
                 records["minus"] = encoded & 1
@@ -739,6 +740,7 @@ def split_into_batches(steps_path, path_infos, segments, step_counts, batch_size
                 records["rank"] = np.arange(rank + done, rank + done + len(encoded))
                 records["t"] = np.arange(step_number, step_number + len(encoded))
 
+                # Write each record to its corresponding batch.
                 append_by_bucket(records, batch_of_segment[records["seg"]], f"{tmp_dir}/b")
                 done += len(encoded)
                 step_number += len(encoded)
