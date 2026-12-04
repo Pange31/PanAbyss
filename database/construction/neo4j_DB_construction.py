@@ -1268,6 +1268,9 @@ Notes
   
 Algorithm
 -----
+For performance and memory limitation, the following algorithm has been implemented.
+It uses temporary files to avoid large memory usage and binary structure to be fast.
+
 1. First pass: read segments and paths / walks
     The GFA file is read once to:
     - Extract the segments (`S` lines), their names and sizes. Segment sequences are written to `sequences.csv` at this stage, if sequence writing is enabled.
