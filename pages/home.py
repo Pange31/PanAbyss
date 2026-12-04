@@ -1398,8 +1398,9 @@ def layout(data=None, initial_size_limit=10):
                                 id='layout-dropdown',
                                 options=[
                                     {'label': 'fcose', 'value': 'fcose'},
-                                    {'label': 'dagre', 'value': 'dagre'},
                                     {'label': 'reference', 'value': 'reference'},
+                                    {'label': 'linear', 'value': 'linear'},
+                                    {'label': 'dagre', 'value': 'dagre'},
                                 ],
                                 value='fcose',
                                 clearable=False,
@@ -2836,6 +2837,8 @@ def update_graph(selected_genomes, shared_mode, specifics_genomes, color_genomes
 
                 case "reference":
                     elements, layout = compute_reference_layout(elements,ref_genome=genome)
+                case "linear":
+                    elements, layout = compute_reference_layout(elements,ref_genome=None)
         #displayed region construction:
         displayed_div = get_displayed_div(start_value, end_value, feature_name, feature_value)
         return (elements,f"{nodes_count} displayed nodes", message, annotations, stylesheet,
