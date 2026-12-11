@@ -1572,10 +1572,12 @@ def cluster_selected_seeds(
 
         genome_index = {}
         node_positions = {}
+        node_end_positions = {}
 
         for node_name, node_data in nodes_by_name.items():
 
             node_positions[node_name] = {}
+            node_end_positions[node_name] = {}
 
             genomes = node_data.get("genomes", [])
 
@@ -1592,6 +1594,7 @@ def cluster_selected_seeds(
                     continue
 
                 position = int(position)
+                end_position = position + node_size
 
                 if genome in node_positions[node_name]:
                     continue
@@ -1601,11 +1604,12 @@ def cluster_selected_seeds(
 
                 genome_index[genome].append((
                     position,
-                    position + node_size,
+                    end_position,
                     node_name,
                 ))
 
                 node_positions[node_name][genome] = position
+                node_end_positions[node_name][genome] = end_position
 
         # ====================================================
         # 1. Build interval clusters independently per genome.
@@ -1779,19 +1783,17 @@ def cluster_selected_seeds(
 
             for node_name in selected_cluster_node_names:
 
-                for genome, position in node_positions[
-                    node_name
-                ].items():
+                for genome, position in node_positions[node_name].items():
+
+                    end_position = node_end_positions[node_name][genome]
 
                     if genome not in genome_positions:
-
                         genome_positions[genome] = {
                             "min": position,
-                            "max": position,
+                            "max": end_position,
                         }
 
                     else:
-
                         genome_positions[genome]["min"] = min(
                             genome_positions[genome]["min"],
                             position,
@@ -1799,31 +1801,40 @@ def cluster_selected_seeds(
 
                         genome_positions[genome]["max"] = max(
                             genome_positions[genome]["max"],
-                            position,
+                            end_position,
                         )
 
             # ------------------------------------------------
             # Calculate region position boundaries.
-            # Only selected Nodes are considered.
+            # Include Node sizes.
             # ------------------------------------------------
 
-            positions_mean = [
-                nodes_by_name[node_name].get("position_mean")
-                for node_name in selected_cluster_node_names
-                if nodes_by_name[node_name].get(
-                    "position_mean"
-                ) is not None
-            ]
+            region_starts = []
+            region_ends = []
+
+            for node_name in selected_cluster_node_names:
+
+                node_data = nodes_by_name[node_name]
+
+                position_mean = node_data.get("position_mean")
+
+                if position_mean is None:
+                    continue
+
+                node_size = int(node_data.get("size", 0))
+
+                region_starts.append(position_mean)
+                region_ends.append(position_mean + node_size)
 
             region_position_min = (
-                min(positions_mean)
-                if positions_mean
+                min(region_starts)
+                if region_starts
                 else None
             )
 
             region_position_max = (
-                max(positions_mean)
-                if positions_mean
+                max(region_ends)
+                if region_ends
                 else None
             )
 
