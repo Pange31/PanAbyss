@@ -13,7 +13,8 @@ Main algorithm steps :
 4. For each seed compute a synteny score (with a LIS algorithm)
 5. Cluster seeds by genomic distance for each genome
 6. Merge clustered if they share a minimum of common nodes (set by default to 20%) => regions
-7. Compute a global synteny score on each region and general statistics
+7. Chains clustered nodes
+8. Compute a global synteny score on each region and general statistics
 
 Notes
 ----------
@@ -1713,7 +1714,7 @@ def cluster_selected_seeds(
             # Keep the existing chaining call unchanged.
             chain_result = build_chain(
                 seeds=selected_seeds,
-                occurrences=cluster_nodes,
+                nodes=cluster_nodes,
                 positions=[
                     node_positions[node_name]
                     for node_name in cluster_node_names

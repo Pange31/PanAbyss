@@ -911,25 +911,17 @@ generated candidate placements.
 """
 def build_chain(
     seeds,
-    occurrences,
+    nodes,
     positions,
     total_query_kmer_count,
     max_kmer_distance=20
 ):
 
-    nodes = occurrences
-
-    if (
-        not nodes
-        or not seeds
-        or total_query_kmer_count <= 1
-    ):
+    if not nodes or not seeds or total_query_kmer_count <= 1:
         return _empty_result()
 
     if max_kmer_distance < 0:
-        raise ValueError(
-            "max_kmer_distance must be >= 0"
-        )
+        raise ValueError( "max_kmer_distance must be >= 0")
 
     tolerance = int(max_kmer_distance)
 
@@ -938,7 +930,6 @@ def build_chain(
 
     # Group physical nodes by sequence_id.
     for i, node in enumerate(nodes):
-
         node_name = node.get("name")
         sequence_id = node.get("sequence_id")
 
