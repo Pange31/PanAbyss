@@ -1058,7 +1058,53 @@ def get_annotation_before_or_after_position(genome_ref, chromosome="1", position
 This function take ids of Sequence nodes and return nodes of type Nodes 
 whose ref_node is in the Sequence name result
 """
-def get_nodes_from_sequence_id(
+def get_nodes_from_sequence_id(sequence_ids):
+    start_time = time.time()
+    if not sequence_ids:
+        return []
+
+    driver = get_scoped_driver()
+
+    if driver is None:
+        return []
+
+    query = """
+    MATCH (s:Sequence)
+    WHERE id(s) IN $sequence_ids
+
+    MATCH (n:Node)
+    WHERE n.ref_node = s.name
+
+    OPTIONAL MATCH (n)-[r:annotation_link]->(a:Annotation)
+    WHERE a.gene_name IS NOT NULL OR a.gene_id IS NOT NULL
+
+    WITH n, s, collect(DISTINCT coalesce(a.gene_name, a.gene_id)) AS annotations
+
+    RETURN n, id(s) AS sequence_id, annotations
+    """
+
+    nodes = []
+
+    with driver.session() as session:
+        result = session.run(
+            query,
+            sequence_ids=sequence_ids,
+        )
+
+        for record in result:
+            nodes.append({
+                "node": dict(record["n"]),
+                "sequence_id": record["sequence_id"],
+                "annotations": [
+                    annotation for annotation in record["annotations"]
+                    if annotation is not None
+                ],
+            })
+
+    logger.debug(f"Get {len(nodes)} nodes in {time.time() - start_time} s.")
+    return nodes
+
+def get_nodes_from_sequence_id_old(
         sequence_ids,
 ):
     start_time = time.time()

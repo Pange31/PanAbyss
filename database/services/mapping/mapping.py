@@ -1,7 +1,6 @@
 """
 Created on 12/11/2026
 
-@author: fgraziani
 
 This file implements main functions to map a query sequence on the pangenome graph
 Main algorithm steps :
@@ -30,6 +29,7 @@ from database.services.neo4j_requests import get_nodes_from_sequence_id, get_seq
 
 from database.services.mapping.Query import Query
 from database.services.mapping.Seed import Seed, calculate_chains_numba
+from database.services.mapping.chaining import build_chain
 
 logger = logging.getLogger("panabyss_logger")
 
@@ -568,7 +568,7 @@ def get_seeds(
         min_node_size = k + 4
 
     empty_dtype = np.dtype([
-        ("node_id", "<u8"),
+        ("sequence_id", "<u8"),
         ("count", "<u8"),
         ("size", "<u8"),
         ("coverage", "<f8"),
@@ -592,6 +592,7 @@ def get_seeds(
         k=k,
         canonical=canonical,
     )
+
     t_query = time.perf_counter() - t0
 
     if not query.has_kmers:
@@ -602,52 +603,58 @@ def get_seeds(
     unique_query_kmer_codes = query.unique_kmer_codes
 
     # --------------------------------------------------------
-    # Retrieve matching graph nodes.
+    # Retrieve matching Sequence entities.
     # --------------------------------------------------------
 
     t0 = time.perf_counter()
 
-    node_ids, node_counts, node_kmer_index = (
+    sequence_ids, sequence_counts, sequence_kmer_index = (
         get_encoded_kmer_node_counts_batch(
             unique_query_kmer_codes,
             k=k,
             canonical=canonical,
             return_node_kmer_index=True,
-            timings=timings
+            timings=timings,
         )
     )
 
     t_index = time.perf_counter() - t0
 
-    if len(node_ids) == 0:
-        logger.info("No graph nodes match the query k-mers.")
+    if len(sequence_ids) == 0:
+        logger.info("No sequences match the query k-mers.")
         return {}, empty_seeds, query
 
     # --------------------------------------------------------
-    # Retrieve node sizes.
+    # Retrieve Sequence sizes.
     # --------------------------------------------------------
 
     t0 = time.perf_counter()
 
-    node_sizes = get_node_sizes_batch(k=k,node_ids=node_ids)
+    # The external function still expects the parameter name node_ids.
+    sequence_sizes = get_node_sizes_batch(
+        k=k,
+        node_ids=sequence_ids,
+    )
 
     t_sizes = time.perf_counter() - t0
 
     # --------------------------------------------------------
-    # Filter nodes by size.
+    # Filter sequences by size.
     # --------------------------------------------------------
 
     t0 = time.perf_counter()
 
-    valid_mask = (node_sizes > 0) & (node_sizes >= min_node_size)
+    valid_mask = (
+        (sequence_sizes > 0)
+        & (sequence_sizes >= min_node_size)
+    )
 
+    valid_sequence_ids = sequence_ids[valid_mask]
+    valid_counts = sequence_counts[valid_mask]
+    valid_sizes = sequence_sizes[valid_mask]
 
-    valid_node_ids = node_ids[valid_mask]
-    valid_counts = node_counts[valid_mask]
-    valid_sizes = node_sizes[valid_mask]
-
-    if len(valid_node_ids) == 0:
-        logger.info("No nodes passed the minimum size filter.")
+    if len(valid_sequence_ids) == 0:
+        logger.info("No sequences passed the minimum size filter.")
         return {}, empty_seeds, query
 
     # --------------------------------------------------------
@@ -656,9 +663,13 @@ def get_seeds(
 
     max_kmer_counts = valid_sizes - k + 1
 
-    node_coverage = 100.0 * valid_counts / max_kmer_counts
+    sequence_coverage = (
+        100.0 * valid_counts / max_kmer_counts
+    )
 
-    query_coverage = 100.0 * valid_counts / len(unique_query_kmer_codes)
+    query_coverage = (
+        100.0 * valid_counts / len(unique_query_kmer_codes)
+    )
 
     # --------------------------------------------------------
     # Filter and select candidates.
@@ -666,20 +677,8 @@ def get_seeds(
 
     t0 = time.perf_counter()
 
-    # candidate_indices, selected_indices = select_seed_indices(
-    #     node_coverage=node_coverage,
-    #     query_coverage=query_coverage,
-    #     valid_counts=valid_counts,
-    #     node_sizes=valid_sizes,
-    #     k=k,
-    #     min_node_coverage=min_node_coverage,
-    #     min_query_coverage=min_query_coverage,
-    #     max_selected_seeds=max_selected_seeds,
-    #     timings=timings,
-    # )
-
     candidate_indices, selected_indices = select_seed_indices(
-        node_coverage=node_coverage,
+        node_coverage=sequence_coverage,
         query_coverage=query_coverage,
         valid_counts=valid_counts,
         node_sizes=valid_sizes,
@@ -694,7 +693,7 @@ def get_seeds(
     t_filtering = time.perf_counter() - t0
 
     if len(candidate_indices) == 0:
-        logger.info("No nodes passed the coverage filters.")
+        logger.info("No sequences passed the coverage filters.")
         return {}, empty_seeds, query
 
     # --------------------------------------------------------
@@ -706,10 +705,12 @@ def get_seeds(
         dtype=empty_dtype,
     )
 
-    all_seeds["node_id"] = valid_node_ids[candidate_indices]
+    all_seeds["sequence_id"] = (
+        valid_sequence_ids[candidate_indices]
+    )
     all_seeds["count"] = valid_counts[candidate_indices]
     all_seeds["size"] = valid_sizes[candidate_indices]
-    all_seeds["coverage"] = node_coverage[candidate_indices]
+    all_seeds["coverage"] = sequence_coverage[candidate_indices]
     all_seeds["query_coverage"] = query_coverage[candidate_indices]
 
     # --------------------------------------------------------
@@ -720,49 +721,58 @@ def get_seeds(
 
     selected_data = all_seeds[selected_indices]
 
-    # --------------------------------------------------------
-    # Prepare the query-matching k-mers for selected seeds.
-    # --------------------------------------------------------
+    (
+        unique_sequence_ids,
+        starts,
+        ends,
+        sorted_kmers,
+    ) = sequence_kmer_index
 
-    unique_nodes, starts, ends, sorted_kmers = node_kmer_index
+    selected_sequence_ids = selected_data["sequence_id"]
 
-    selected_node_ids = selected_data["node_id"]
+    # Find the position of each selected Sequence in the sorted index.
+    indexes = np.searchsorted(
+        unique_sequence_ids,
+        selected_sequence_ids,
+    )
 
-    # Find the position of each selected node in the sorted index.
-    indexes = np.searchsorted(unique_nodes, selected_node_ids)
+    # Identify positions that are within the bounds of unique_sequence_ids.
+    valid = indexes < len(unique_sequence_ids)
 
-    # Identify positions that are within the bounds of unique_nodes.
-    valid = indexes < len(unique_nodes)
-
-    # For positions within bounds, verify that the node ID actually matches.
-    # searchsorted returns the insertion position, which does not guarantee
-    # that the searched node exists in the index.
+    # Verify that the Sequence ID actually matches the index entry.
     valid_positions = np.flatnonzero(valid)
 
     valid[valid_positions] = (
-            unique_nodes[indexes[valid_positions]]
-            == selected_node_ids[valid_positions]
+        unique_sequence_ids[indexes[valid_positions]]
+        == selected_sequence_ids[valid_positions]
     )
 
     selected_kmers = {}
 
-    for node_id, index, is_valid in zip(selected_node_ids, indexes, valid):
+    for sequence_id, index, is_valid in zip(
+        selected_sequence_ids,
+        indexes,
+        valid,
+    ):
 
-        node_id = int(node_id)
+        sequence_id = int(sequence_id)
 
         if is_valid:
-            selected_kmers[node_id] = np.ascontiguousarray(
+            selected_kmers[sequence_id] = np.ascontiguousarray(
                 sorted_kmers[starts[index]:ends[index]],
                 dtype=np.uint32,
             )
         else:
-            selected_kmers[node_id] = np.empty(0, dtype=np.uint32)
+            selected_kmers[sequence_id] = np.empty(
+                0,
+                dtype=np.uint32,
+            )
 
-    selected_ids = selected_node_ids.tolist()
+    selected_sequence_ids_list = selected_sequence_ids.tolist()
 
     t_selection = time.perf_counter() - t0
 
-    if not selected_ids:
+    if not selected_sequence_ids_list:
         logger.info("No seeds selected.")
         return {}, all_seeds, query
 
@@ -772,7 +782,10 @@ def get_seeds(
 
     t0 = time.perf_counter()
 
-    node_sequences = get_sequence_from_ids(selected_ids)
+    # Keep the existing external function call unchanged.
+    node_sequences = get_sequence_from_ids(
+        selected_sequence_ids_list
+    )
 
     t_sequences = time.perf_counter() - t0
 
@@ -789,28 +802,27 @@ def get_seeds(
 
     missing_sequences = 0
 
-    for node in selected_data:
+    for sequence_data in selected_data:
 
-        sequence_id = int(node["node_id"])
+        sequence_id = int(sequence_data["sequence_id"])
 
-        node_sequence = node_sequences.get(sequence_id)
+        sequence = node_sequences.get(sequence_id)
 
-        # Support string keys if the Neo4j service returns them.
-        if node_sequence is None:
-            node_sequence = node_sequences.get(str(sequence_id))
+        if sequence is None:
+            sequence = node_sequences.get(str(sequence_id))
 
-        if node_sequence is None:
+        if sequence is None:
             missing_sequences += 1
             continue
 
         seed = Seed(
             sequence_id=sequence_id,
-            count=int(node["count"]),
-            size=int(node["size"]),
-            coverage=float(node["coverage"]),
-            query_coverage=float(node["query_coverage"]),
-            sequence=node_sequence,
-            query_coverage_count=int(node["count"]),
+            count=int(sequence_data["count"]),
+            size=int(sequence_data["size"]),
+            coverage=float(sequence_data["coverage"]),
+            query_coverage=float(sequence_data["query_coverage"]),
+            sequence=sequence,
+            query_coverage_count=int(sequence_data["count"]),
             kmer_codes=selected_kmers[sequence_id],
         )
 
@@ -855,15 +867,19 @@ def get_seeds(
 
     t0 = time.perf_counter()
 
-    neo4j_nodes = get_nodes_from_sequence_id(list(selected_seeds.keys()))
+    neo4j_nodes = get_nodes_from_sequence_id(
+        list(selected_seeds.keys())
+    )
+
     t_neo4j = time.perf_counter() - t0
+
     t0 = time.perf_counter()
+
     if neo4j_nodes:
 
         for result in neo4j_nodes:
 
             sequence_id = int(result["sequence_id"])
-
             seed = selected_seeds.get(sequence_id)
 
             if seed is None:
@@ -871,6 +887,9 @@ def get_seeds(
 
             # Keep all properties of the physical Node occurrence.
             node_properties = dict(result["node"])
+            node_properties["annotations"] = (
+                result.get("annotations") or []
+            )
 
             seed.add_neo4j_node(node_properties)
 
@@ -891,34 +910,33 @@ def get_seeds(
         logger.debug("\n============= GET SEEDS TIMINGS =============")
         logger.debug(f"Query k-mers:          {query.n_kmers:,}")
         logger.debug(f"Unique query k-mers:   {query.n_unique_kmers:,}")
-        logger.debug(f"Candidate nodes:       {len(node_ids):,}")
-        logger.debug(f"Filtered nodes:        {len(all_seeds):,}")
+        logger.debug(f"Candidate sequences:   {len(sequence_ids):,}")
+        logger.debug(f"Filtered sequences:    {len(all_seeds):,}")
         logger.debug(f"Selected seeds:        {len(selected_seeds):,}")
         logger.debug("---------------------------------------------")
         logger.debug(f"Neo4j nodes retrieval: {t_neo4j:.3f} s")
         logger.debug(f"Query preparation:     {t_query:.3f} s")
         logger.debug(f"Index retrieval:       {t_index:.3f} s")
-        logger.debug(f"Node sizes:            {t_sizes:.3f} s")
+        logger.debug(f"Sequence sizes:        {t_sizes:.3f} s")
         logger.debug(f"Filtering:             {t_filtering:.3f} s")
         logger.debug(f"Seed selection:        {t_selection:.3f} s")
         logger.debug(f"Sequence retrieval:    {t_sequences:.3f} s")
         logger.debug(f"Synteny calculation:   {t_synteny:.3f} s")
         logger.debug(f"Occurrence retrieval:  {t_occurrences:.3f} s")
 
-        if timings:
-            logger.debug("---------------------------------------------")
-            logger.debug(
-                f"  K-mer encoding:      "
-                f"{synteny_timings['encoding']:.3f} s"
-            )
-            logger.debug(
-                f"  Anchor construction: "
-                f"{synteny_timings['anchors']:.3f} s"
-            )
-            logger.debug(
-                f"  Chain calculation:   "
-                f"{synteny_timings['chains']:.3f} s"
-            )
+        logger.debug("---------------------------------------------")
+        logger.debug(
+            f"  K-mer encoding:      "
+            f"{synteny_timings['encoding']:.3f} s"
+        )
+        logger.debug(
+            f"  Anchor construction: "
+            f"{synteny_timings['anchors']:.3f} s"
+        )
+        logger.debug(
+            f"  Chain calculation:   "
+            f"{synteny_timings['chains']:.3f} s"
+        )
 
         logger.debug("---------------------------------------------")
         logger.debug(
@@ -956,48 +974,42 @@ Returns
     list[set]: Merged clusters, with each cluster containing the
         union of occurrence IDs from all merged clusters.
 """
-def merge_clusters_by_overlap(genome_clusters, min_overlap=0.10):
+def merge_clusters_by_overlap(node_clusters, min_overlap=0.10):
 
-    n_clusters = len(genome_clusters)
+    n_clusters = len(node_clusters)
 
     if n_clusters <= 1:
-        return list(genome_clusters)
+        return list(node_clusters)
 
-    cluster_sizes = [len(cluster) for cluster in genome_clusters]
+    cluster_sizes = [len(cluster) for cluster in node_clusters]
 
-    # Build inverted index: occurrence ID -> cluster IDs.
-    occurrence_to_clusters = {}
+    # Node name -> clusters containing this node
+    node_to_clusters = {}
 
-    for cluster_id, cluster in enumerate(genome_clusters):
+    for cluster_index, cluster in enumerate(node_clusters):
 
-        for occurrence_id in cluster:
+        for node_name in cluster:
+            node_to_clusters.setdefault(node_name, []).append(cluster_index)
 
-            if occurrence_id not in occurrence_to_clusters:
-                occurrence_to_clusters[occurrence_id] = []
+    # Count shared nodes between cluster pairs
+    shared_node_counts = {}
 
-            occurrence_to_clusters[occurrence_id].append(cluster_id)
+    for cluster_indices in node_to_clusters.values():
 
-    # Count shared occurrences between cluster pairs.
-    shared_counts = {}
+        for i in range(len(cluster_indices)):
 
-    for cluster_ids in occurrence_to_clusters.values():
+            for j in range(i + 1, len(cluster_indices)):
 
-        n = len(cluster_ids)
+                cluster_a = cluster_indices[i]
+                cluster_b = cluster_indices[j]
 
-        for i in range(n):
-
-            cluster_a = cluster_ids[i]
-
-            for j in range(i + 1, n):
-
-                cluster_b = cluster_ids[j]
                 pair = (cluster_a, cluster_b)
 
-                shared_counts[pair] = (
-                    shared_counts.get(pair, 0) + 1
+                shared_node_counts[pair] = (
+                    shared_node_counts.get(pair, 0) + 1
                 )
 
-    # Union-Find using lists.
+    # Union-Find
     parent = list(range(n_clusters))
     rank = [0] * n_clusters
 
@@ -1027,10 +1039,13 @@ def merge_clusters_by_overlap(genome_clusters, min_overlap=0.10):
             parent[root_b] = root_a
             rank[root_a] += 1
 
-    # Merge sufficiently overlapping clusters.
-    for (cluster_a, cluster_b), shared_count in shared_counts.items():
+    # Merge overlapping clusters
+    for (cluster_a, cluster_b), shared_count in shared_node_counts.items():
 
-        denominator = max(cluster_sizes[cluster_a],cluster_sizes[cluster_b])
+        denominator = max(
+            cluster_sizes[cluster_a],
+            cluster_sizes[cluster_b]
+        )
 
         if denominator == 0:
             continue
@@ -1040,7 +1055,124 @@ def merge_clusters_by_overlap(genome_clusters, min_overlap=0.10):
         if overlap >= min_overlap:
             union(cluster_a, cluster_b)
 
+    # Build merged clusters
+    merged_clusters = {}
+
+    for cluster_index, cluster in enumerate(node_clusters):
+
+        root = find(cluster_index)
+
+        merged_clusters.setdefault(root, set()).update(cluster)
+
+    return list(merged_clusters.values())
+
+def merge_clusters_by_overlap_old(genome_clusters, min_overlap=0.10):
+
+    n_clusters = len(genome_clusters)
+
+    if n_clusters <= 1:
+        return list(genome_clusters)
+
+    cluster_sizes = [len(cluster) for cluster in genome_clusters]
+
+    # --------------------------------------------------------
+    # Build inverted index: occurrence ID -> cluster IDs.
+    # --------------------------------------------------------
+
+    occurrence_to_clusters = {}
+
+    for cluster_id, cluster in enumerate(genome_clusters):
+
+        for occurrence_id in cluster:
+
+            if occurrence_id not in occurrence_to_clusters:
+                occurrence_to_clusters[occurrence_id] = []
+
+            occurrence_to_clusters[occurrence_id].append(cluster_id)
+
+    # --------------------------------------------------------
+    # Count shared occurrences between cluster pairs.
+    # Encode each pair as an integer instead of a tuple.
+    # --------------------------------------------------------
+
+    shared_counts = {}
+
+    for cluster_ids in occurrence_to_clusters.values():
+
+        n = len(cluster_ids)
+
+        for i in range(n):
+
+            cluster_a = cluster_ids[i]
+            base = cluster_a * n_clusters
+
+            for j in range(i + 1, n):
+
+                cluster_b = cluster_ids[j]
+                pair_key = base + cluster_b
+
+                shared_counts[pair_key] = (
+                    shared_counts.get(pair_key, 0) + 1
+                )
+
+    # --------------------------------------------------------
+    # Union-Find.
+    # --------------------------------------------------------
+
+    parent = list(range(n_clusters))
+    rank = [0] * n_clusters
+
+    def find(x):
+
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+
+        return x
+
+    def union(a, b):
+
+        root_a = find(a)
+        root_b = find(b)
+
+        if root_a == root_b:
+            return
+
+        if rank[root_a] < rank[root_b]:
+            parent[root_a] = root_b
+
+        elif rank[root_a] > rank[root_b]:
+            parent[root_b] = root_a
+
+        else:
+            parent[root_b] = root_a
+            rank[root_a] += 1
+
+    # --------------------------------------------------------
+    # Merge sufficiently overlapping clusters.
+    # --------------------------------------------------------
+
+    for pair_key, shared_count in shared_counts.items():
+
+        cluster_a, cluster_b = divmod(pair_key, n_clusters)
+
+        denominator = max(
+            cluster_sizes[cluster_a],
+            cluster_sizes[cluster_b],
+        )
+
+        if denominator == 0:
+            continue
+
+        overlap = shared_count / denominator
+
+        if overlap >= min_overlap:
+            union(cluster_a, cluster_b)
+
+    # --------------------------------------------------------
     # Reconstruct merged clusters.
+    # --------------------------------------------------------
+
     merged_clusters = {}
 
     for cluster_id, cluster in enumerate(genome_clusters):
@@ -1281,191 +1413,6 @@ def infer_haplotype_from_synteny(
     }
 
 
-"""
-Calculate a global synteny score for a cluster of Seeds.
-
-The procedure:
-    1. Collect anchors from all Seeds.
-    2. Keep the best Seed for each query position.
-    3. Order Seeds according to their median query position.
-    4. Build virtual concatenated Seed coordinates.
-    5. Calculate synteny using the existing chain algorithm.
-
-Parameters
-----------
-seeds : list[Seed]
-    Unique Seeds belonging to the cluster.
-
-max_kmer_distance : int
-    Maximum distance used for diagonal grouping.
-
-Returns
--------
-float
-    Global cluster synteny score.
-"""
-def calculate_cluster_synteny(
-    seeds,
-    total_query_kmer_count,
-    max_kmer_distance=20,
-):
-    if not seeds:
-        return {
-            "synteny": 0.0,
-            "synteny_nodes": [],
-            "anchors": [],
-        }
-
-    # --------------------------------------------------------
-    # Collect anchors from all Seeds.
-    # --------------------------------------------------------
-
-    candidates = []
-
-    for seed in seeds:
-
-        if seed.anchor_query.size == 0:
-            continue
-
-        for i in range(seed.anchor_query.size):
-
-            candidates.append({
-                "query": int(seed.anchor_query[i]),
-                "node": int(seed.anchor_node[i]),
-                "orientation": int(seed.anchor_orientation[i]),
-                "seed_id": seed.sequence_id,
-                "anchor_score": int(seed.anchor_scores[i]),
-            })
-
-    if not candidates:
-        return {
-            "synteny": 0.0,
-            "synteny_nodes": [],
-            "anchors": [],
-        }
-
-    # --------------------------------------------------------
-    # Keep the best anchor for each query position.
-    # --------------------------------------------------------
-
-    best_anchors = {}
-
-    for anchor in candidates:
-
-        query_position = anchor["query"]
-        previous = best_anchors.get(query_position)
-
-        if previous is None:
-            best_anchors[query_position] = anchor
-
-        elif anchor["anchor_score"] > previous["anchor_score"]:
-            best_anchors[query_position] = anchor
-
-    selected_anchors = sorted(
-        best_anchors.values(),
-        key=lambda anchor: anchor["query"],
-    )
-
-    if len(selected_anchors) < 2:
-        return {
-            "synteny": 0.0,
-            "synteny_nodes": [],
-            "anchors": [],
-        }
-
-    # --------------------------------------------------------
-    # Reconstruct virtual node coordinates.
-    #
-    # Within the same Seed:
-    #     Preserve the original node distance.
-    #
-    # Between different Seeds:
-    #     Use the distance observed in the query.
-    #
-    # Coordinates are reconstructed independently
-    # for each orientation.
-    # --------------------------------------------------------
-
-    n = len(selected_anchors)
-
-    anchor_query = np.array(
-        [anchor["query"] for anchor in selected_anchors],
-        dtype=np.int64,
-    )
-
-    anchor_node = np.zeros(n, dtype=np.int64)
-
-    anchor_orientation = np.array(
-        [anchor["orientation"] for anchor in selected_anchors],
-        dtype=np.int8,
-    )
-
-    for orientation in (1, -1):
-
-        orientation_indices = [
-            i
-            for i in range(n)
-            if anchor_orientation[i] == orientation
-        ]
-
-        if not orientation_indices:
-            continue
-
-        # First anchor establishes the virtual coordinate origin.
-        first_index = orientation_indices[0]
-        anchor_node[first_index] = 0
-
-        for j in range(1, len(orientation_indices)):
-
-            previous_index = orientation_indices[j - 1]
-            current_index = orientation_indices[j]
-
-            previous = selected_anchors[previous_index]
-            current = selected_anchors[current_index]
-
-            query_distance = current["query"] - previous["query"]
-
-            if current["seed_id"] == previous["seed_id"]:
-
-                # Same Seed: preserve the original node distance.
-                node_distance = current["node"] - previous["node"]
-
-            else:
-                # Different Seeds: reconstruct the distance
-                # using the query coordinates.
-                node_distance = (
-                    query_distance
-                    if orientation == 1
-                    else -query_distance
-                )
-
-            anchor_node[current_index] = anchor_node[previous_index] + node_distance
-
-    # --------------------------------------------------------
-    # Calculate global synteny.
-    # --------------------------------------------------------
-    synteny, _ = calculate_chains_numba(
-        np.ascontiguousarray(anchor_query),
-        np.ascontiguousarray(anchor_node),
-        np.ascontiguousarray(anchor_orientation),
-        max_kmer_distance,
-        total_query_kmer_count
-    )
-    # --------------------------------------------------------
-    # Extract nodes participating in the selected synteny.
-    # --------------------------------------------------------
-
-    synteny_nodes = list(dict.fromkeys(
-        anchor["node"] for anchor in selected_anchors
-    ))
-
-    return {
-        "synteny": float(synteny),
-        "synteny_nodes": synteny_nodes,
-        "anchors": selected_anchors,
-    }
-
-
 
 """
 Cluster physical Neo4j node occurrences into genomic regions and
@@ -1533,26 +1480,26 @@ list of dict
     statistics and physical node occurrence names.
 
 """
-
 def cluster_selected_seeds(
     selected_seeds,
     query,
     max_distance=None,
     min_nodes=1,
-    min_synteny_score = 0.1,
+    min_synteny_score=0.1,
     max_kmer_distance=100,
     min_overlap=0.10,
     print_chr_stats=False,
 ):
-
     if max_distance is None or max_distance < 0:
         if max_distance is None:
-            min_d = min(len(query.sequence), 2000)
-            max_distance = max(min_d, 0.1 * len(query.sequence))
-            max_distance = min(len(query.sequence), 100000)
+            max_distance = max(10000, 0.1 * len(query.sequence))
         else:
             raise ValueError("max_distance must be >= 0.")
-    logger.debug(f"Clustering selected seeds with max distance {max_distance}.")
+
+    logger.debug(
+        f"Clustering selected seeds with max distance {max_distance}."
+    )
+
     if min_nodes < 1:
         raise ValueError("min_nodes must be >= 1.")
 
@@ -1566,28 +1513,28 @@ def cluster_selected_seeds(
         return []
 
     # --------------------------------------------------------
-    # Group physical occurrences by chromosome.
+    # Group physical Nodes by chromosome.
     # --------------------------------------------------------
 
     chromosomes = {}
-    seen_occurrences = set()
+    seen_nodes = set()
 
     for sequence_id, seed in selected_seeds.items():
 
         for node_data in seed.neo4j_nodes:
 
-            occurrence_id = node_data.get("name")
+            node_name = node_data.get("name")
 
-            if occurrence_id is None:
+            if node_name is None:
                 raise ValueError(
-                    "A physical Neo4j Node occurrence has no 'name'."
+                    "A physical Neo4j Node has no 'name'."
                 )
 
-            # Avoid duplicate physical occurrences.
-            if occurrence_id in seen_occurrences:
+            # Avoid duplicate physical Nodes.
+            if node_name in seen_nodes:
                 continue
 
-            seen_occurrences.add(occurrence_id)
+            seen_nodes.add(node_name)
 
             node_data = dict(node_data)
             node_data["sequence_id"] = int(sequence_id)
@@ -1600,7 +1547,7 @@ def cluster_selected_seeds(
             if chromosome not in chromosomes:
                 chromosomes[chromosome] = {}
 
-            chromosomes[chromosome][occurrence_id] = node_data
+            chromosomes[chromosome][node_name] = node_data
 
     regions = []
     chromosome_stats = {}
@@ -1609,14 +1556,14 @@ def cluster_selected_seeds(
     # Process each chromosome independently.
     # ========================================================
 
-    for chromosome, nodes_by_id in chromosomes.items():
+    for chromosome, nodes_by_name in chromosomes.items():
 
         chromosome_stats[chromosome] = {
             "n_regions": 0,
             "regions": [],
         }
 
-        occurrence_ids = list(nodes_by_id.keys())
+        chromosome_node_names = list(nodes_by_name.keys())
 
         # ----------------------------------------------------
         # Build genomic position indexes.
@@ -1625,9 +1572,9 @@ def cluster_selected_seeds(
         genome_index = {}
         node_positions = {}
 
-        for occurrence_id, node_data in nodes_by_id.items():
+        for node_name, node_data in nodes_by_name.items():
 
-            node_positions[occurrence_id] = {}
+            node_positions[node_name] = {}
 
             genomes = node_data.get("genomes", [])
 
@@ -1637,6 +1584,7 @@ def cluster_selected_seeds(
             node_size = int(node_data.get("size", 0))
 
             for genome in genomes:
+
                 position = node_data.get(f"{genome}_position")
 
                 if position is None:
@@ -1644,7 +1592,7 @@ def cluster_selected_seeds(
 
                 position = int(position)
 
-                if genome in node_positions[occurrence_id]:
+                if genome in node_positions[node_name]:
                     continue
 
                 if genome not in genome_index:
@@ -1653,10 +1601,10 @@ def cluster_selected_seeds(
                 genome_index[genome].append((
                     position,
                     position + node_size,
-                    occurrence_id,
+                    node_name,
                 ))
 
-                node_positions[occurrence_id][genome] = position
+                node_positions[node_name][genome] = position
 
         # ====================================================
         # 1. Build interval clusters independently per genome.
@@ -1671,11 +1619,11 @@ def cluster_selected_seeds(
             current_component = set()
             component_max_end = None
 
-            for start, end, occurrence_id in entries:
+            for start, end, node_name in entries:
 
                 if component_max_end is None:
 
-                    current_component.add(occurrence_id)
+                    current_component.add(node_name)
                     component_max_end = end
 
                     continue
@@ -1684,7 +1632,8 @@ def cluster_selected_seeds(
 
                 if distance <= max_distance:
 
-                    current_component.add(occurrence_id)
+                    current_component.add(node_name)
+
                     if end > component_max_end:
                         component_max_end = end
 
@@ -1692,14 +1641,14 @@ def cluster_selected_seeds(
 
                     genome_clusters.append(current_component)
 
-                    current_component = {occurrence_id}
+                    current_component = {node_name}
                     component_max_end = end
 
             if current_component:
                 genome_clusters.append(current_component)
 
         # ====================================================
-        # 2. Merge clusters sharing physical occurrences.
+        # 2. Merge clusters sharing physical Nodes.
         # ====================================================
 
         merged_clusters = merge_clusters_by_overlap(
@@ -1713,19 +1662,19 @@ def cluster_selected_seeds(
 
         for cluster_set in merged_clusters:
 
-            # Preserve original occurrence order.
-            cluster_ids = [
-                occurrence_id
-                for occurrence_id in occurrence_ids
-                if occurrence_id in cluster_set
+            # Preserve original Node order.
+            cluster_node_names = [
+                node_name
+                for node_name in chromosome_node_names
+                if node_name in cluster_set
             ]
 
-            if len(cluster_ids) < min_nodes:
+            if len(cluster_node_names) < min_nodes:
                 continue
 
             cluster_nodes = [
-                nodes_by_id[occurrence_id]
-                for occurrence_id in cluster_ids
+                nodes_by_name[node_name]
+                for node_name in cluster_node_names
             ]
 
             # ------------------------------------------------
@@ -1733,20 +1682,104 @@ def cluster_selected_seeds(
             # ------------------------------------------------
 
             sequence_ids = list(dict.fromkeys(
-                nodes_by_id[occurrence_id]["sequence_id"]
-                for occurrence_id in cluster_ids
+                nodes_by_name[node_name]["sequence_id"]
+                for node_name in cluster_node_names
             ))
 
             # ------------------------------------------------
+            # Calculate region score.
+            # ------------------------------------------------
+
+            region_sum_score = sum(
+                selected_seeds[sequence_id].synteny
+                for sequence_id in sequence_ids
+                if sequence_id in selected_seeds
+            )
+
+            # ------------------------------------------------
+            # Calculate global cluster synteny.
+            # ------------------------------------------------
+
+            cluster_seeds = [
+                selected_seeds[sequence_id]
+                for sequence_id in sequence_ids
+                if sequence_id in selected_seeds
+            ]
+
+            total_query_kmer_count = (
+                len(query.sequence) - query.k + 1
+            )
+
+            # Keep the existing chaining call unchanged.
+            chain_result = build_chain(
+                seeds=selected_seeds,
+                occurrences=cluster_nodes,
+                positions=[
+                    node_positions[node_name]
+                    for node_name in cluster_node_names
+                ],
+                total_query_kmer_count=total_query_kmer_count,
+                max_kmer_distance=max_kmer_distance,
+            )
+
+            region_score = chain_result["synteny"]
+
+            # ------------------------------------------------
+            # Filter low synteny score.
+            # ------------------------------------------------
+
+            if region_score < min_synteny_score:
+                continue
+
+            # ------------------------------------------------
+            # Retrieve physical Nodes selected by chaining.
+            # ------------------------------------------------
+
+            selected_node_names = {
+                node["name"]
+                for node in chain_result["ordered_nodes"]
+            }
+
+            # ------------------------------------------------
+            # Collect unique annotations from ordered Nodes.
+            # ------------------------------------------------
+
+            annotations = []
+            seen_annotations = set()
+
+            for node in chain_result["ordered_nodes"]:
+
+                for annotation in node.get("annotations", []):
+
+                    if annotation in seen_annotations:
+                        continue
+
+                    seen_annotations.add(annotation)
+                    annotations.append(annotation)
+
+            selected_cluster_node_names = [
+                node_name
+                for node_name in cluster_node_names
+                if nodes_by_name[node_name].get("name")
+                in selected_node_names
+            ]
+
+            selected_cluster_nodes = [
+                nodes_by_name[node_name]
+                for node_name in selected_cluster_node_names
+            ]
+
+            # ------------------------------------------------
             # Calculate genome-specific position ranges.
+            # Only selected Nodes are considered.
             # ------------------------------------------------
 
             genome_positions = {}
 
-            for occurrence_id in cluster_ids:
+            for node_name in selected_cluster_node_names:
 
                 for genome, position in node_positions[
-                    occurrence_id
+                    node_name
                 ].items():
 
                     if genome not in genome_positions:
@@ -1769,55 +1802,14 @@ def cluster_selected_seeds(
                         )
 
             # ------------------------------------------------
-            # Calculate region score.
-            # ------------------------------------------------
-
-            region_sum_score = sum(
-                selected_seeds[sequence_id].synteny
-                for sequence_id in sequence_ids
-                if sequence_id in selected_seeds
-            )
-
-            # ------------------------------------------------
-            # Calculate global cluster synteny.
-            # ------------------------------------------------
-
-            cluster_seeds = [
-                selected_seeds[sequence_id]
-                for sequence_id in sequence_ids
-                if sequence_id in selected_seeds
-            ]
-            total_query_kmer_count = len(query.sequence) - query.k + 1
-
-            synteny_result = calculate_cluster_synteny(
-                seeds=cluster_seeds,
-                total_query_kmer_count=total_query_kmer_count,
-                max_kmer_distance=max_kmer_distance,
-            )
-
-            region_score = synteny_result["synteny"]
-
-            # Filter low synteny score
-            if region_score < min_synteny_score:
-                continue
-
-            # Infer the most likely haplotype from cluster nodes.
-            haplotype_result = infer_haplotype_from_synteny(
-                cluster_nodes=cluster_nodes,
-            )
-
-            #Filter low synteny score
-            if region_score < min_synteny_score:
-                continue
-
-            # ------------------------------------------------
             # Calculate region position boundaries.
+            # Only selected Nodes are considered.
             # ------------------------------------------------
 
             positions_mean = [
-                nodes_by_id[occurrence_id].get("position_mean")
-                for occurrence_id in cluster_ids
-                if nodes_by_id[occurrence_id].get(
+                nodes_by_name[node_name].get("position_mean")
+                for node_name in selected_cluster_node_names
+                if nodes_by_name[node_name].get(
                     "position_mean"
                 ) is not None
             ]
@@ -1836,20 +1828,33 @@ def cluster_selected_seeds(
 
             # ------------------------------------------------
             # Calculate total physical size.
+            # Only selected Nodes are considered.
             # ------------------------------------------------
-
-            # total_size = sum(
-            #     int(node.get("size", 0))
-            #     for node in cluster_nodes
-            # )
 
             genome_sizes = [
                 positions["max"] - positions["min"]
                 for positions in genome_positions.values()
             ]
 
-            total_size = max(genome_sizes) if genome_sizes else 0
-            min_size = min(genome_sizes) if genome_sizes else 0
+            total_size = (
+                max(genome_sizes)
+                if genome_sizes
+                else 0
+            )
+
+            min_size = (
+                min(genome_sizes)
+                if genome_sizes
+                else 0
+            )
+
+            # ------------------------------------------------
+            # Infer the most likely haplotype.
+            # ------------------------------------------------
+
+            haplotype_result = infer_haplotype_from_synteny(
+                cluster_nodes=cluster_nodes,
+            )
 
             # ------------------------------------------------
             # Calculate region k-mer metrics.
@@ -1887,11 +1892,17 @@ def cluster_selected_seeds(
                 )
 
                 n_kmers = len(unique_region_kmers)
-                n_shared_kmers = int(np.count_nonzero(kmer_sequence_counts > 1))
+
+                n_shared_kmers = int(
+                    np.count_nonzero(kmer_sequence_counts > 1)
+                )
 
             else:
 
-                unique_region_kmers = np.empty(0,dtype=np.uint32,)
+                unique_region_kmers = np.empty(
+                    0,
+                    dtype=np.uint32,
+                )
 
                 n_kmers = 0
                 n_shared_kmers = 0
@@ -1909,15 +1920,15 @@ def cluster_selected_seeds(
             )
 
             # ------------------------------------------------
-            # Build occurrence names.
+            # Build Node names.
             # ------------------------------------------------
 
-            occurrence_names = [
-                nodes_by_id[occurrence_id].get(
+            region_node_names = [
+                nodes_by_name[node_name].get(
                     "name",
-                    str(occurrence_id),
+                    str(node_name),
                 )
-                for occurrence_id in cluster_ids
+                for node_name in cluster_node_names
             ]
 
             # ------------------------------------------------
@@ -1933,17 +1944,30 @@ def cluster_selected_seeds(
                 # Unique DNA sequences.
                 "n_seeds": len(sequence_ids),
 
-                # Physical Neo4j occurrences.
-                "n_nodes": len(cluster_ids),
+                # Annotations.
+                "annotations": annotations,
+
+                # Physical Neo4j Nodes.
+                "n_nodes": len(cluster_node_names),
 
                 "total_size": int(total_size),
                 "min_size": int(min_size),
+
                 "score": float(region_score),
                 "sum_score": float(region_sum_score),
+
                 "genome_positions": genome_positions,
 
-                "nodes": occurrence_names,
+                "nodes": region_node_names,
+
+                # Ordered Nodes selected by chaining.
+                "ordered_nodes": chain_result["ordered_nodes"],
+
+                "coverage": chain_result["coverage"],
+                "chain_score": chain_result["chain_score"],
+
                 "haplotype_inference": haplotype_result,
+
                 # Region k-mer information.
                 "n_kmers": int(n_kmers),
                 "query_kmer_coverage": float(query_kmer_coverage),
@@ -1955,7 +1979,7 @@ def cluster_selected_seeds(
 
             chromosome_stats[chromosome]["regions"].append({
                 "score": float(region_score),
-                "n_nodes": len(cluster_ids),
+                "n_nodes": len(cluster_node_names),
                 "total_size": int(total_size),
                 "n_kmers": int(n_kmers),
                 "query_kmer_coverage": float(
@@ -1964,7 +1988,9 @@ def cluster_selected_seeds(
                 "n_shared_kmers": int(n_shared_kmers),
                 "position_min": region_position_min,
                 "position_max": region_position_max,
-                "best_haplotype": region["haplotype_inference"]["best_haplotype"]
+                "best_haplotype": (
+                    region["haplotype_inference"]["best_haplotype"]
+                ),
             })
 
             chromosome_stats[chromosome]["n_regions"] += 1
@@ -1986,12 +2012,17 @@ def cluster_selected_seeds(
     # Print chromosome statistics.
     # --------------------------------------------------------
 
-    logger.debug("\n========== CHROMOSOME REGION STATISTICS ==========")
+    logger.debug(
+        "\n========== CHROMOSOME REGION STATISTICS =========="
+    )
 
     for chromosome, stats in chromosome_stats.items():
 
         logger.debug(f"\nChromosome: {chromosome}")
-        logger.debug(f"Number of regions: {stats['n_regions']}")
+
+        logger.debug(
+            f"Number of regions: {stats['n_regions']}"
+        )
 
         sorted_stats = sorted(
             stats["regions"],
@@ -2018,7 +2049,9 @@ def cluster_selected_seeds(
                 f"end={region['position_max']}"
             )
 
-    logger.debug("\n=================================================")
+    logger.debug(
+        "\n================================================="
+    )
 
     return regions
 

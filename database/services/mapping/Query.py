@@ -1,7 +1,6 @@
 """
 Created on 12/11/2026
 
-@author: fgraziani
 """
 import numpy as np
 

@@ -811,7 +811,13 @@ def execute_mapping_job(job_data, reference_genome):
                             "chromosome": region.get("chromosome", ""),
                             "start": positions.get("min"),
                             "stop": positions.get("max"),
-                            "annotations": "",
+                            "annotations": ", ".join(
+                                dict.fromkeys(
+                                    annotation
+                                    for annotation in region.get("annotations", [])
+                                    if annotation
+                                )
+                            ),
                             "size": region.get("total_size"),
                             "mean_start": region.get("position_min"),
                             "mean_stop": region.get("position_max"),

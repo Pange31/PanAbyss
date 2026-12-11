@@ -1,13 +1,7 @@
-"""
-Created on 12/11/2026
-
-@author: fgraziani
-"""
 import numpy as np
 from numba import njit
 
 from database.services.mapping.index_kmer_requests import encode_kmers
-
 
 """
 Build anchor correspondences between query elements and node elements.
@@ -132,15 +126,17 @@ The resulting value is normalized to either +1 or -1:
 When query orientations are unavailable, the relative orientation
 defaults to +1.
 """
+
+
 @njit(cache=True)
 def build_anchors_numba(
-    query_codes,
-    query_positions,
-    query_orientations,
-    has_query_orientations,
-    node_codes,
-    node_orientations,
-    max_query_occurrences,
+        query_codes,
+        query_positions,
+        query_orientations,
+        has_query_orientations,
+        node_codes,
+        node_orientations,
+        max_query_occurrences,
 ):
     n_node = node_codes.size
     n_anchors = 0
@@ -185,7 +181,7 @@ def build_anchors_numba(
         for j in range(left, right):
             if has_query_orientations:
                 relative_orientation = (
-                    query_orientations[j] * node_orientation
+                        query_orientations[j] * node_orientation
                 )
             else:
                 relative_orientation = 1
@@ -356,15 +352,16 @@ Notes
   the function returns 0.0 and an empty anchor score array.
 
 """
+
+
 @njit(cache=True)
 def calculate_chains_numba(
-    anchor_query,
-    anchor_node,
-    anchor_orientation,
-    max_kmer_distance,
-    total_query_kmer_count,
+        anchor_query,
+        anchor_node,
+        anchor_orientation,
+        max_kmer_distance,
+        total_query_kmer_count,
 ):
-
     n = anchor_query.size
 
     if n == 0 or total_query_kmer_count <= 1:
@@ -431,10 +428,10 @@ def calculate_chains_numba(
         for i in range(1, orientation_count + 1):
 
             if (
-                i == orientation_count
-                or diagonals[sorted_positions[i]]
-                - diagonals[sorted_positions[i - 1]]
-                > max_kmer_distance
+                    i == orientation_count
+                    or diagonals[sorted_positions[i]]
+                    - diagonals[sorted_positions[i - 1]]
+                    > max_kmer_distance
             ):
 
                 cluster_end = i
@@ -587,15 +584,15 @@ def calculate_chains_numba(
     # STEP 7: Calculate global coverage
     # =========================================================
 
-    global_coverage = min(1.0,global_covered_length / expected_kmer_count)
+    global_coverage = min(1.0, global_covered_length / expected_kmer_count)
 
     # =========================================================
     # STEP 8: Calculate anchor support
     # =========================================================
 
-    anchor_fraction = min(1.0,total_lis_anchors / expected_kmer_count)
+    anchor_fraction = min(1.0, total_lis_anchors / expected_kmer_count)
 
-    anchor_support = (np.log(1.0 + anchor_scale * anchor_fraction)/ log_denominator)
+    anchor_support = (np.log(1.0 + anchor_scale * anchor_fraction) / log_denominator)
 
     # =========================================================
     # STEP 9: Final synteny score
@@ -609,40 +606,88 @@ def calculate_chains_numba(
 
     return synteny, anchor_scores
 
+
+"""
+Calculate the synteny score of a set of anchors AND return the LIS segments.
+
+This function applies exactly the same algorithm (and the same score) as
+calculate_chains_numba, but it additionally returns every selected LIS as
+an explicit segment. The segments are what the chaining step
+(chaining.py) orders to build the best virtual node.
+
+A segment is one LIS (one diagonal cluster, one orientation) described by:
+    - its query interval   [seg_q_start, seg_q_end]
+    - its node interval    [seg_n_start, seg_n_end]
+    - its orientation      (+1 forward, -1 reverse)
+    - its number of anchors (LIS length)
+
+For a forward segment seg_n_start is paired with seg_q_start.
+For a reverse segment seg_n_start is paired with seg_q_end
+(the query decreases when the node position increases).
+
+Returns
+-------
+synteny : float
+    Same score as calculate_chains_numba.
+coverage : float
+    Fraction of the query k-mers covered by the merged LIS intervals
+    (value of global_coverage, between 0 and 1).
+anchor_segment : numpy.ndarray (int64)
+    For every anchor, the index of the segment it belongs to,
+    or -1 when the anchor is not part of any selected LIS.
+seg_q_start, seg_q_end, seg_n_start, seg_n_end : numpy.ndarray (int64)
+seg_orient : numpy.ndarray (int8)
+seg_n_anchors : numpy.ndarray (int64)
+"""
+
+
 @njit(cache=True)
-def calculate_chains_numba_old2(
-    anchor_query,
-    anchor_node,
-    anchor_orientation,
-    max_kmer_distance,
-    total_query_kmer_count,
+def calculate_chains_segments_numba(
+        anchor_query,
+        anchor_node,
+        anchor_orientation,
+        max_kmer_distance,
+        total_query_kmer_count,
 ):
     n = anchor_query.size
 
+    # A segment needs at least two anchors.
+    max_segments = n // 2 + 1
+
+    seg_q_start = np.empty(max_segments, dtype=np.int64)
+    seg_q_end = np.empty(max_segments, dtype=np.int64)
+    seg_n_start = np.empty(max_segments, dtype=np.int64)
+    seg_n_end = np.empty(max_segments, dtype=np.int64)
+    seg_orient = np.empty(max_segments, dtype=np.int8)
+    seg_n_anchors = np.empty(max_segments, dtype=np.int64)
+
+    anchor_segment = np.full(n, -1, dtype=np.int64)
+
     if n == 0 or total_query_kmer_count <= 1:
-        return 0.0, np.empty(0, dtype=np.int64)
+        return (
+            0.0, 0.0, anchor_segment,
+            seg_q_start[:0], seg_q_end[:0],
+            seg_n_start[:0], seg_n_end[:0],
+            seg_orient[:0], seg_n_anchors[:0],
+        )
 
     diagonals = np.empty(n, dtype=np.int64)
     anchor_indices = np.empty(n, dtype=np.int64)
 
-    # Accumulate the contributions of all LIS.
-    total_score = 0.0
-
-    # Store the local synteny score of each anchor.
-    anchor_scores = np.zeros(n, dtype=np.int64)
-
-    # Parameters controlling the confidence function.
-    tau = 5.0
     expected_kmer_count = total_query_kmer_count
 
-    confidence_denominator = (1.0 - np.exp(-(expected_kmer_count - 1) / tau))
+    anchor_scale = 100.0
+    log_denominator = np.log(1.0 + anchor_scale)
+
+    total_lis_anchors = 0
+    segment_count = 0
 
     # =========================================================
-    # STEP 1: Process each orientation independently.
+    # STEP 1: Process each orientation independently
     # =========================================================
+
     for orientation_value in (1, -1):
 
-        # Collect anchors and calculate their diagonal values.
         orientation_count = 0
 
         for anchor_index in range(n):
@@ -666,68 +711,55 @@ def calculate_chains_numba_old2(
         if orientation_count < 2:
             continue
 
-        # Sort anchors by their diagonal values.
         sorted_positions = np.argsort(diagonals[:orientation_count])
 
         # =====================================================
-        # STEP 2: Identify clusters and compute their LIS.
+        # STEP 2: Identify diagonal clusters
         # =====================================================
+
         cluster_start = 0
 
         for i in range(1, orientation_count + 1):
 
             if (
-                i == orientation_count
-                or diagonals[sorted_positions[i]]
-                - diagonals[sorted_positions[i - 1]]
-                > max_kmer_distance
+                    i == orientation_count
+                    or diagonals[sorted_positions[i]]
+                    - diagonals[sorted_positions[i - 1]]
+                    > max_kmer_distance
             ):
 
                 cluster_end = i
                 cluster_size = cluster_end - cluster_start
 
                 # =================================================
-                # STEP 3: Compute the LIS for the current cluster.
+                # STEP 3: Compute LIS
                 # =================================================
+
                 if cluster_size >= 2:
 
                     cluster_anchor_indices = anchor_indices[
                         sorted_positions[cluster_start:cluster_end]
                     ]
 
-                    # Sort anchors by their node positions.
                     node_order = np.argsort(
                         anchor_node[cluster_anchor_indices]
                     )
 
                     tails = np.empty(cluster_size, dtype=np.int64)
-
-                    # Store the anchor index associated with
-                    # each LIS length.
-                    tails_indices = np.empty(
-                        cluster_size, dtype=np.int64
-                    )
-
-                    # Store the predecessor of each anchor.
-                    predecessors = np.full(
-                        cluster_size, -1, dtype=np.int64
-                    )
+                    tails_indices = np.empty(cluster_size, dtype=np.int64)
+                    predecessors = np.full(cluster_size, -1, dtype=np.int64)
 
                     lis_length = 0
 
-                    # Compute the LIS and store its predecessors.
                     for j in range(cluster_size):
 
                         anchor_index = cluster_anchor_indices[node_order[j]]
 
                         query_position = anchor_query[anchor_index]
 
-                        # Reverse the query coordinate for reverse
-                        # orientation.
                         if orientation_value == -1:
                             query_position = -query_position
 
-                        # Binary search in the tails array.
                         search_start = 0
                         search_end = lis_length
 
@@ -740,11 +772,9 @@ def calculate_chains_numba_old2(
                             else:
                                 search_end = search_middle
 
-                        # Store the predecessor of the current anchor.
                         if search_start > 0:
                             predecessors[j] = tails_indices[search_start - 1]
 
-                        # Update the LIS.
                         tails[search_start] = query_position
                         tails_indices[search_start] = j
 
@@ -752,8 +782,9 @@ def calculate_chains_numba_old2(
                             lis_length += 1
 
                     # =================================================
-                    # STEP 4: Calculate the contribution of this LIS.
+                    # STEP 4: Reconstruct LIS and store the segment
                     # =================================================
+
                     if lis_length >= 2:
 
                         current_index = tails_indices[lis_length - 1]
@@ -762,12 +793,13 @@ def calculate_chains_numba_old2(
                         max_query_position = np.iinfo(np.int64).min
                         min_node_position = np.iinfo(np.int64).max
                         max_node_position = np.iinfo(np.int64).min
-                        # Reconstruct the selected LIS.
+
                         while current_index != -1:
 
                             anchor_index = cluster_anchor_indices[node_order[current_index]]
 
                             query_position = anchor_query[anchor_index]
+                            node_position = anchor_node[anchor_index]
 
                             if query_position < min_query_position:
                                 min_query_position = query_position
@@ -775,331 +807,82 @@ def calculate_chains_numba_old2(
                             if query_position > max_query_position:
                                 max_query_position = query_position
 
-                            node_position = anchor_node[anchor_index]
                             if node_position < min_node_position:
                                 min_node_position = node_position
 
                             if node_position > max_node_position:
                                 max_node_position = node_position
 
-                            # Preserve the original local anchor score.
-                            anchor_scores[anchor_index] = lis_length
+                            anchor_segment[anchor_index] = segment_count
 
                             current_index = predecessors[current_index]
 
-                        # -------------------------------------------------
-                        # A. Calculate the query span of the LIS.
-                        # -------------------------------------------------
-                        span = (
-                            max_query_position
-                            - min_query_position
-                            + 1
-                        )
-                        node_span = (
-                                max_node_position
-                                - min_node_position
-                                + 1
-                        )
+                        seg_q_start[segment_count] = min_query_position
+                        seg_q_end[segment_count] = max_query_position
+                        seg_n_start[segment_count] = min_node_position
+                        seg_n_end[segment_count] = max_node_position
+                        seg_orient[segment_count] = orientation_value
+                        seg_n_anchors[segment_count] = lis_length
 
-                        length_ratio = max(
-                            span / node_span,
-                            node_span / span
-                        )
+                        segment_count += 1
+                        total_lis_anchors += lis_length
 
-                        length_penalty = np.exp(
-                            -0.2 * max(0.0, length_ratio - 1.0)
-                        )
-
-                        if span > 0:
-
-                            # -------------------------------------------------
-                            # B. Calculate the coverage contribution.
-                            # -------------------------------------------------
-                            coverage = (span / expected_kmer_count)
-
-                            # -------------------------------------------------
-                            # C. Calculate the confidence of the LIS.
-                            # -------------------------------------------------
-                            confidence = ( 1.0 - np.exp(-(lis_length - 1) / tau)) / confidence_denominator
-
-                            # -------------------------------------------------
-                            # D. Calculate the density of the LIS.
-                            # -------------------------------------------------
-                            density = lis_length / span
-
-                            density_score = np.sqrt(density)
-
-                            # -------------------------------------------------
-                            # E. Calculate the LIS contribution.
-                            # -------------------------------------------------
-                            lis_contribution = (
-                                    coverage
-                                    * confidence
-                                    * density_score
-                                    * length_penalty
-                            )
-
-                            total_score += lis_contribution
-
-                # Start the next cluster.
                 cluster_start = i
 
     # =========================================================
-    # STEP 5: Calculate the final synteny score.
+    # STEP 5: Merge all LIS intervals and compute the score
     # =========================================================
-    #synteny = np.sqrt(total_score)
-    synteny = total_score
-    # Keep the score within the [0, 1] interval.
-    if synteny > 1.0:
-        synteny = 1.0
 
-    return synteny, anchor_scores
+    if segment_count == 0:
+        return (
+            0.0, 0.0, anchor_segment,
+            seg_q_start[:0], seg_q_end[:0],
+            seg_n_start[:0], seg_n_end[:0],
+            seg_orient[:0], seg_n_anchors[:0],
+        )
 
-@njit(cache=True)
-def calculate_chains_numba_old(
-    anchor_query,
-    anchor_node,
-    anchor_orientation,
-    max_kmer_distance,
-    total_query_kmer_count,
-):
-    n = anchor_query.size
+    sorted_intervals = np.argsort(seg_q_start[:segment_count])
 
-    if n == 0 or total_query_kmer_count <= 1:
-        return 0.0, np.empty(0, dtype=np.int64)
+    global_covered_length = 0
 
-    diagonals = np.empty(n, dtype=np.int64)
-    anchor_indices = np.empty(n, dtype=np.int64)
+    current_start = seg_q_start[sorted_intervals[0]]
+    current_end = seg_q_end[sorted_intervals[0]]
 
-    # Accumulate the contributions of all LIS.
-    total_score = 0.0
+    for i in range(1, segment_count):
 
-    # Store the local synteny score of each anchor.
-    anchor_scores = np.zeros(n, dtype=np.int64)
+        idx = sorted_intervals[i]
 
-    # Parameters controlling the confidence function.
-    tau = 5.0
-    expected_kmer_count = total_query_kmer_count
+        next_start = seg_q_start[idx]
+        next_end = seg_q_end[idx]
 
-    confidence_denominator = (1.0 - np.exp(-(expected_kmer_count - 1) / tau))
+        if next_start <= current_end + 1:
 
-    # =========================================================
-    # STEP 1: Process each orientation independently.
-    # =========================================================
-    for orientation_value in (1, -1):
+            if next_end > current_end:
+                current_end = next_end
 
-        # Collect anchors and calculate their diagonal values.
-        orientation_count = 0
+        else:
 
-        for anchor_index in range(n):
+            global_covered_length += (current_end - current_start + 1)
 
-            if anchor_orientation[anchor_index] != orientation_value:
-                continue
+            current_start = next_start
+            current_end = next_end
 
-            query_position = anchor_query[anchor_index]
-            node_position = anchor_node[anchor_index]
+    global_covered_length += (current_end - current_start + 1)
 
-            if orientation_value == 1:
-                diagonal = node_position - query_position
-            else:
-                diagonal = node_position + query_position
+    global_coverage = min(1.0, global_covered_length / expected_kmer_count)
 
-            diagonals[orientation_count] = diagonal
-            anchor_indices[orientation_count] = anchor_index
+    anchor_fraction = min(1.0, total_lis_anchors / expected_kmer_count)
 
-            orientation_count += 1
+    anchor_support = np.log(1.0 + anchor_scale * anchor_fraction) / log_denominator
 
-        if orientation_count < 2:
-            continue
+    synteny = min(1.0, np.sqrt(global_coverage) * anchor_support)
 
-        # Sort anchors by their diagonal values.
-        sorted_positions = np.argsort(diagonals[:orientation_count])
-
-        # =====================================================
-        # STEP 2: Identify clusters and compute their LIS.
-        # =====================================================
-        cluster_start = 0
-
-        for i in range(1, orientation_count + 1):
-
-            if (
-                i == orientation_count
-                or diagonals[sorted_positions[i]]
-                - diagonals[sorted_positions[i - 1]]
-                > max_kmer_distance
-            ):
-
-                cluster_end = i
-                cluster_size = cluster_end - cluster_start
-
-                # =================================================
-                # STEP 3: Compute the LIS for the current cluster.
-                # =================================================
-                if cluster_size >= 2:
-
-                    cluster_anchor_indices = anchor_indices[
-                        sorted_positions[cluster_start:cluster_end]
-                    ]
-
-                    # Sort anchors by their node positions.
-                    node_order = np.argsort(
-                        anchor_node[cluster_anchor_indices]
-                    )
-
-                    tails = np.empty(cluster_size, dtype=np.int64)
-
-                    # Store the anchor index associated with
-                    # each LIS length.
-                    tails_indices = np.empty(
-                        cluster_size, dtype=np.int64
-                    )
-
-                    # Store the predecessor of each anchor.
-                    predecessors = np.full(
-                        cluster_size, -1, dtype=np.int64
-                    )
-
-                    lis_length = 0
-
-                    # Compute the LIS and store its predecessors.
-                    for j in range(cluster_size):
-
-                        anchor_index = cluster_anchor_indices[node_order[j]]
-
-                        query_position = anchor_query[anchor_index]
-
-                        # Reverse the query coordinate for reverse
-                        # orientation.
-                        if orientation_value == -1:
-                            query_position = -query_position
-
-                        # Binary search in the tails array.
-                        search_start = 0
-                        search_end = lis_length
-
-                        while search_start < search_end:
-
-                            search_middle = (search_start + search_end) // 2
-
-                            if tails[search_middle] < query_position:
-                                search_start = search_middle + 1
-                            else:
-                                search_end = search_middle
-
-                        # Store the predecessor of the current anchor.
-                        if search_start > 0:
-                            predecessors[j] = tails_indices[search_start - 1]
-
-                        # Update the LIS.
-                        tails[search_start] = query_position
-                        tails_indices[search_start] = j
-
-                        if search_start == lis_length:
-                            lis_length += 1
-
-                    # =================================================
-                    # STEP 4: Calculate the contribution of this LIS.
-                    # =================================================
-                    if lis_length >= 2:
-
-                        current_index = tails_indices[lis_length - 1]
-
-                        min_query_position = np.iinfo(np.int64).max
-                        max_query_position = np.iinfo(np.int64).min
-                        min_node_position = np.iinfo(np.int64).max
-                        max_node_position = np.iinfo(np.int64).min
-                        # Reconstruct the selected LIS.
-                        while current_index != -1:
-
-                            anchor_index = cluster_anchor_indices[node_order[current_index]]
-
-                            query_position = anchor_query[anchor_index]
-
-                            if query_position < min_query_position:
-                                min_query_position = query_position
-
-                            if query_position > max_query_position:
-                                max_query_position = query_position
-
-                            node_position = anchor_node[anchor_index]
-                            if node_position < min_node_position:
-                                min_node_position = node_position
-
-                            if node_position > max_node_position:
-                                max_node_position = node_position
-
-                            # Preserve the original local anchor score.
-                            anchor_scores[anchor_index] = lis_length
-
-                            current_index = predecessors[current_index]
-
-                        # -------------------------------------------------
-                        # A. Calculate the query span of the LIS.
-                        # -------------------------------------------------
-                        span = (
-                            max_query_position
-                            - min_query_position
-                            + 1
-                        )
-                        node_span = (
-                                max_node_position
-                                - min_node_position
-                                + 1
-                        )
-
-                        length_ratio = max(
-                            span / node_span,
-                            node_span / span
-                        )
-
-                        length_penalty = np.exp(
-                            -0.2 * max(0.0, length_ratio - 1.0)
-                        )
-
-                        if span > 0:
-
-                            # -------------------------------------------------
-                            # B. Calculate the coverage contribution.
-                            # -------------------------------------------------
-                            coverage = (span / expected_kmer_count)
-
-                            # -------------------------------------------------
-                            # C. Calculate the confidence of the LIS.
-                            # -------------------------------------------------
-                            confidence = ( 1.0 - np.exp(-(lis_length - 1) / tau)) / confidence_denominator
-
-                            # -------------------------------------------------
-                            # D. Calculate the density of the LIS.
-                            # -------------------------------------------------
-                            density = lis_length / span
-
-                            density_score = np.sqrt(density)
-
-                            # -------------------------------------------------
-                            # E. Calculate the LIS contribution.
-                            # -------------------------------------------------
-                            lis_contribution = (
-                                    coverage
-                                    * confidence
-                                    * density_score
-                                    * length_penalty
-                            )
-
-                            total_score += lis_contribution
-
-                # Start the next cluster.
-                cluster_start = i
-
-    # =========================================================
-    # STEP 5: Calculate the final synteny score.
-    # =========================================================
-    #synteny = np.sqrt(total_score)
-    synteny = total_score
-    # Keep the score within the [0, 1] interval.
-    if synteny > 1.0:
-        synteny = 1.0
-
-    return synteny, anchor_scores
+    return (
+        synteny, global_coverage, anchor_segment,
+        seg_q_start[:segment_count], seg_q_end[:segment_count],
+        seg_n_start[:segment_count], seg_n_end[:segment_count],
+        seg_orient[:segment_count], seg_n_anchors[:segment_count],
+    )
 
 
 """
@@ -1109,17 +892,19 @@ A sequence can have multiple physical occurrences in the graph.
 These occurrences are stored in neo4j_nodes, each preserving
 its own name and genomic location properties.
 """
+
+
 class Seed:
     def __init__(
-        self,
-        sequence_id: int,
-        count: int,
-        size: int,
-        coverage: float,
-        query_coverage: float,
-        sequence: str = None,
-        query_coverage_count: int = None,
-        kmer_codes=None,
+            self,
+            sequence_id: int,
+            count: int,
+            size: int,
+            coverage: float,
+            query_coverage: float,
+            sequence: str = None,
+            query_coverage_count: int = None,
+            kmer_codes=None,
     ):
         # Sequence node attributes.
         self.sequence_id = int(sequence_id)
@@ -1151,6 +936,9 @@ class Seed:
         self.anchor_node = np.empty(0, dtype=np.int64)
         self.anchor_orientation = np.empty(0, dtype=np.int8)
 
+        # LIS segments (filled by calculate_synteny) used by chaining.py.
+        self._clear_segments()
+
         # Physical Neo4j Node occurrences associated with this sequence.
         self.neo4j_nodes = []
         self.node_names = []
@@ -1178,21 +966,58 @@ class Seed:
         return self.node_names
 
     # ========================================================
+    # LIS segments
+    # ========================================================
+
+    def _clear_segments(self):
+        """
+        Reset the LIS segments.
+
+        Segments are the LIS selected by calculate_synteny. Each one has
+        a query interval, a node interval, an orientation and a number
+        of anchors. The lis_* arrays keep only the anchors that belong
+        to a selected LIS (lis_segment gives the segment of each one).
+        """
+        empty_i64 = np.empty(0, dtype=np.int64)
+
+        self.anchor_segment = empty_i64
+        self.seg_q_start = empty_i64
+        self.seg_q_end = empty_i64
+        self.seg_n_start = empty_i64
+        self.seg_n_end = empty_i64
+        self.seg_orient = np.empty(0, dtype=np.int8)
+        self.seg_n_anchors = empty_i64
+
+        self.lis_query = empty_i64
+        self.lis_node = empty_i64
+        self.lis_orientation = np.empty(0, dtype=np.int8)
+        self.lis_segment = empty_i64
+
+    @property
+    def n_segments(self):
+        """Return the number of selected LIS segments."""
+        return int(self.seg_q_start.size)
+
+    # ========================================================
     # Neo4j node management
     # ========================================================
 
     def add_neo4j_node(self, properties):
         """
-        Add a physical Node occurrence while preserving all
-        its Neo4j properties.
+        Add a physical Node occurrence only once.
+        Different physical nodes may share the same sequence_id.
         """
         data = dict(properties)
 
         node_name = data.get("name")
 
-        if node_name is not None and node_name not in self.node_names:
-            self.node_names.append(node_name)
+        if node_name is None:
+            raise ValueError("A physical Node occurrence has no 'name'.")
 
+        if node_name in self.node_names:
+            return
+
+        self.node_names.append(node_name)
         self.neo4j_nodes.append(data)
 
     # ========================================================
@@ -1208,12 +1033,13 @@ class Seed:
 
     Optional timing information can be collected for each step.
     """
+
     def calculate_synteny(
-        self,
-        query,
-        max_kmer_distance: int = 20,
-        max_query_occurrences: int = 50,
-        timings: dict = None,
+            self,
+            query,
+            max_kmer_distance: int = 20,
+            max_query_occurrences: int = 50,
+            timings: dict = None,
     ) -> float:
 
         import time
@@ -1223,6 +1049,8 @@ class Seed:
 
         if max_query_occurrences < 1:
             raise ValueError("max_query_occurrences must be >= 1")
+
+        self._clear_segments()
 
         if not query.has_kmers or self.sequence is None:
             self.synteny = 0.0
@@ -1257,7 +1085,7 @@ class Seed:
 
         if timings is not None:
             timings["encoding"] = timings.get("encoding", 0.0) + (
-                time.perf_counter() - t0
+                    time.perf_counter() - t0
             )
 
         if node_codes.size == 0:
@@ -1282,7 +1110,7 @@ class Seed:
 
         if timings is not None:
             timings["anchors"] = timings.get("anchors", 0.0) + (
-                time.perf_counter() - t0
+                    time.perf_counter() - t0
             )
 
         anchor_query, anchor_node, anchor_orientation = anchors
@@ -1301,7 +1129,18 @@ class Seed:
 
         t0 = time.perf_counter()
         total_query_kmer_count = len(query.sequence) - query.k + 1
-        self.synteny, self.anchor_scores = calculate_chains_numba(
+
+        (
+            self.synteny,
+            _coverage,
+            self.anchor_segment,
+            self.seg_q_start,
+            self.seg_q_end,
+            self.seg_n_start,
+            self.seg_n_end,
+            self.seg_orient,
+            self.seg_n_anchors,
+        ) = calculate_chains_segments_numba(
             self.anchor_query,
             self.anchor_node,
             self.anchor_orientation,
@@ -1309,9 +1148,22 @@ class Seed:
             total_query_kmer_count
         )
 
+        # Anchors that belong to a selected LIS.
+        in_lis = self.anchor_segment >= 0
+
+        self.lis_query = self.anchor_query[in_lis]
+        self.lis_node = self.anchor_node[in_lis]
+        self.lis_orientation = self.anchor_orientation[in_lis]
+        self.lis_segment = self.anchor_segment[in_lis]
+
+        # Keep the previous per-anchor score (LIS length) for compatibility.
+        self.anchor_scores = np.zeros(self.anchor_query.size, dtype=np.int64)
+        if self.lis_segment.size:
+            self.anchor_scores[in_lis] = self.seg_n_anchors[self.lis_segment]
+
         if timings is not None:
             timings["chains"] = timings.get("chains", 0.0) + (
-                time.perf_counter() - t0
+                    time.perf_counter() - t0
             )
 
         return self.synteny
