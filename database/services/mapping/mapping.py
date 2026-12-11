@@ -1870,11 +1870,17 @@ def cluster_selected_seeds(
 
             # ------------------------------------------------
             # Calculate region k-mer metrics.
+            # Only selected Nodes are considered.
             # ------------------------------------------------
+
+            selected_sequence_ids = list(dict.fromkeys(
+                int(nodes_by_name[node_name]["sequence_id"])
+                for node_name in selected_cluster_node_names
+            ))
 
             sequence_kmers = []
 
-            for sequence_id in sequence_ids:
+            for sequence_id in selected_sequence_ids:
 
                 seed = selected_seeds.get(sequence_id)
 
@@ -1882,7 +1888,6 @@ def cluster_selected_seeds(
                     continue
 
                 if seed.matched_kmer_codes.size > 0:
-
                     sequence_kmers.append(
                         np.unique(
                             np.asarray(
