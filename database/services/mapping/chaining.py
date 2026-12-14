@@ -387,7 +387,7 @@ def _best_candidate_placements(
         ),
         reverse=True,
     )
-
+    #For repeated nodes => take maximum max_placements (number of repeated nodes)
     return candidates[:max_placements]
 
 
@@ -956,9 +956,7 @@ def build_chain(
         return _empty_result()
 
     # Build anchors only after placement selection.
-    anchor_query, anchor_node, anchor_orientation = (
-        _build_anchors(ordered_nodes)
-    )
+    anchor_query, anchor_node, anchor_orientation = _build_anchors(ordered_nodes)
 
     if anchor_query.size == 0:
         return _empty_result()
