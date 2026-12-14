@@ -28,7 +28,7 @@ logger = logging.getLogger("panabyss_logger")
 # Mapping configuration
 # ============================================================
 
-MAX_TOTAL_SEQUENCE_LENGTH = 500000
+MAX_TOTAL_SEQUENCE_LENGTH = 1000000
 
 MAX_THREADS = 5
 

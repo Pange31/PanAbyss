@@ -94,47 +94,6 @@ def _natural_name_key(name):
     )
 
 
-"""
-Calculate the mean genomic position of a physical node occurrence.
-
-The mean is calculated across all available genome positions.
-Natural node-name ordering is used as a secondary sorting criterion
-when genomic positions are identical or unavailable.
-
-Parameters
-----------
-node : dict
-    Physical graph node occurrence containing its name.
-
-positions_by_name : dict
-    Dictionary mapping physical node names to dictionaries of
-    genome names and genomic positions.
-
-Returns
--------
-tuple
-    Mean genomic position and natural node-name sorting key.
-"""
-def _genomic_order(node, positions_by_name):
-
-    positions = positions_by_name.get(node.get("name"), {})
-
-    if not positions:
-        return float("inf"), _natural_name_key(node.get("name", ""))
-
-    values = [
-        float(position)
-        for position in positions.values()
-        if position is not None
-    ]
-
-    if not values:
-        return float("inf"), _natural_name_key(node.get("name", ""))
-
-    return (
-        sum(values) / len(values),
-        _natural_name_key(node.get("name", "")),
-    )
 
 """
 Load and validate the arrays required for Seed placement.
@@ -574,11 +533,11 @@ def _select_candidates(candidates):
 Assign selected query placements to physical graph node occurrences.
 
 Placements are grouped by sequence ID and assigned to physical
-nodes according to their mean genomic positions across the
-available genomes.
+nodes according to their node names. Repeated nodes are names
+according the following convention: ni_1, ni_2, ni_3, etc.
 
-For forward placements, increasing genomic order corresponds
-to increasing query order. For reverse placements, the genomic
+For forward placements, increasing name order corresponds
+to increasing query order. For reverse placements, the name
 order is reversed.
 
 When fewer placements than physical node occurrences are
@@ -644,10 +603,7 @@ def _assign_physical_nodes(
 
         genomic_nodes = sorted(
             physical_nodes,
-            key=lambda node: _genomic_order(
-                node,
-                positions_by_name,
-            ),
+            key=lambda node: _natural_name_key(node.get("name", "")),
         )
 
         if orientation == -1:
