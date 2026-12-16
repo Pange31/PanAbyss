@@ -954,7 +954,7 @@ def get_seeds(
 Merge genome clusters based on their shared occurrence IDs.
 
 Two clusters are merged when the number of shared occurrences,
-divided by the size of the larger cluster, reaches the specified
+divided by the size of the smallest cluster, reaches the specified
 overlap threshold.
 Uses a Union-Find data structure to merge connected clusters.
 
@@ -968,14 +968,14 @@ Parameters
         where each cluster contains occurrence IDs.
     min_overlap (float, optional): Minimum overlap ratio required
         to merge two clusters. Calculated as the number of shared
-        occurrences divided by the size of the larger cluster.
+        occurrences divided by the size of the smallest cluster.
 
 Returns
 ----------
     list[set]: Merged clusters, with each cluster containing the
         union of occurrence IDs from all merged clusters.
 """
-def merge_clusters_by_overlap(node_clusters, min_overlap=0.10):
+def merge_clusters_by_overlap(node_clusters, min_overlap=0.20):
 
     clusters = {}
     node_to_clusters = {}
@@ -997,7 +997,7 @@ def merge_clusters_by_overlap(node_clusters, min_overlap=0.10):
 
             other_cluster = clusters[cluster_id]
 
-            overlap = common_count / max(len(nodes), len(other_cluster))
+            overlap = common_count / min(len(nodes), len(other_cluster))
 
             if overlap >= min_overlap:
                 heapq.heappush(
@@ -1208,7 +1208,7 @@ def cluster_selected_seeds(
     min_nodes=1,
     min_synteny_score=0.1,
     max_kmer_distance=100,
-    min_overlap=0.10,
+    min_overlap=0.20,
     print_chr_stats=False,
 ):
     if max_distance is None or max_distance < 0:
