@@ -24,6 +24,7 @@ import logging
 import time
 
 import numpy as np
+import heapq
 
 from database.services.mapping.index_kmer_requests import get_encoded_kmer_node_counts_batch, get_node_sizes_batch, encode_kmers
 from database.services.neo4j_requests import get_nodes_from_sequence_id, get_sequence_from_ids
@@ -957,9 +958,9 @@ divided by the size of the larger cluster, reaches the specified
 overlap threshold.
 Uses a Union-Find data structure to merge connected clusters.
 
-Clusters are merged transitively: if cluster A overlaps with B,
-and B overlaps with C, all three clusters are merged, even if
-A and C do not directly overlap.
+Note: if cluster A overlaps with B it is merged into a new A+B cluster
+then, when comparing with another cluster C, the overlap is computed
+between A+B and C.
 
 Parameters
 ----------
@@ -968,7 +969,6 @@ Parameters
     min_overlap (float, optional): Minimum overlap ratio required
         to merge two clusters. Calculated as the number of shared
         occurrences divided by the size of the larger cluster.
-        Defaults to 0.10.
 
 Returns
 ----------
@@ -977,442 +977,162 @@ Returns
 """
 def merge_clusters_by_overlap(node_clusters, min_overlap=0.10):
 
-    n_clusters = len(node_clusters)
-
-    if n_clusters <= 1:
-        return list(node_clusters)
-
-    cluster_sizes = [len(cluster) for cluster in node_clusters]
-
-    # Node name -> clusters containing this node
+    clusters = {}
     node_to_clusters = {}
+    merge_candidates = []
+    next_id = 0
 
-    for cluster_index, cluster in enumerate(node_clusters):
+    def add_cluster(nodes):
+        nonlocal next_id
 
-        for node_name in cluster:
-            node_to_clusters.setdefault(node_name, []).append(cluster_index)
+        # Find existing clusters sharing nodes with the new cluster
+        shared_nodes = {}
 
-    # Count shared nodes between cluster pairs
-    shared_node_counts = {}
+        for node in nodes:
+            for cluster_id in node_to_clusters.get(node, set()):
+                shared_nodes[cluster_id] = shared_nodes.get(cluster_id, 0) + 1
 
-    for cluster_indices in node_to_clusters.values():
+        # Identify potential merges based on the overlap threshold
+        for cluster_id, common_count in shared_nodes.items():
 
-        for i in range(len(cluster_indices)):
+            other_cluster = clusters[cluster_id]
 
-            for j in range(i + 1, len(cluster_indices)):
+            overlap = common_count / max(len(nodes), len(other_cluster))
 
-                cluster_a = cluster_indices[i]
-                cluster_b = cluster_indices[j]
-
-                pair = (cluster_a, cluster_b)
-
-                shared_node_counts[pair] = (
-                    shared_node_counts.get(pair, 0) + 1
+            if overlap >= min_overlap:
+                heapq.heappush(
+                    merge_candidates,
+                    (-overlap, cluster_id, next_id)
                 )
 
-    # Union-Find
-    parent = list(range(n_clusters))
-    rank = [0] * n_clusters
+        # Register the new cluster in the node index
+        for node in nodes:
+            node_to_clusters.setdefault(node, set()).add(next_id)
 
-    def find(x):
+        clusters[next_id] = nodes
+        next_id += 1
 
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
+    # Remove duplicate clusters and register all initial clusters
+    unique_clusters = set(map(frozenset, node_clusters))
 
-        return x
+    for cluster in unique_clusters:
+        add_cluster(cluster)
 
-    def union(a, b):
+    # Merge clusters iteratively, starting with the highest overlap
+    while merge_candidates:
 
-        root_a = find(a)
-        root_b = find(b)
+        _, cluster_a_id, cluster_b_id = heapq.heappop(merge_candidates)
 
-        if root_a == root_b:
-            return
-
-        if rank[root_a] < rank[root_b]:
-            parent[root_a] = root_b
-
-        elif rank[root_a] > rank[root_b]:
-            parent[root_b] = root_a
-
-        else:
-            parent[root_b] = root_a
-            rank[root_a] += 1
-
-    # Merge overlapping clusters
-    for (cluster_a, cluster_b), shared_count in shared_node_counts.items():
-
-        denominator = max(
-            cluster_sizes[cluster_a],
-            cluster_sizes[cluster_b]
-        )
-
-        if denominator == 0:
+        # Ignore candidates involving clusters that have already been merged
+        if cluster_a_id not in clusters or cluster_b_id not in clusters:
             continue
 
-        overlap = shared_count / denominator
+        # Retrieve and remove the two clusters
+        cluster_a = clusters.pop(cluster_a_id)
+        cluster_b = clusters.pop(cluster_b_id)
 
-        if overlap >= min_overlap:
-            union(cluster_a, cluster_b)
+        # Remove their old IDs from the node index
+        for cluster_id, cluster in (
+            (cluster_a_id, cluster_a),
+            (cluster_b_id, cluster_b)
+        ):
+            for node in cluster:
+                node_to_clusters[node].discard(cluster_id)
 
-    # Build merged clusters
-    merged_clusters = {}
+        # Create the merged cluster and update all potential overlaps
+        add_cluster(cluster_a | cluster_b)
 
-    for cluster_index, cluster in enumerate(node_clusters):
+    # Return the final clusters
+    return [set(cluster) for cluster in clusters.values()]
 
-        root = find(cluster_index)
-
-        merged_clusters.setdefault(root, set()).update(cluster)
-
-    return list(merged_clusters.values())
-
-def merge_clusters_by_overlap_old(genome_clusters, min_overlap=0.10):
-
-    n_clusters = len(genome_clusters)
-
-    if n_clusters <= 1:
-        return list(genome_clusters)
-
-    cluster_sizes = [len(cluster) for cluster in genome_clusters]
-
-    # --------------------------------------------------------
-    # Build inverted index: occurrence ID -> cluster IDs.
-    # --------------------------------------------------------
-
-    occurrence_to_clusters = {}
-
-    for cluster_id, cluster in enumerate(genome_clusters):
-
-        for occurrence_id in cluster:
-
-            if occurrence_id not in occurrence_to_clusters:
-                occurrence_to_clusters[occurrence_id] = []
-
-            occurrence_to_clusters[occurrence_id].append(cluster_id)
-
-    # --------------------------------------------------------
-    # Count shared occurrences between cluster pairs.
-    # Encode each pair as an integer instead of a tuple.
-    # --------------------------------------------------------
-
-    shared_counts = {}
-
-    for cluster_ids in occurrence_to_clusters.values():
-
-        n = len(cluster_ids)
-
-        for i in range(n):
-
-            cluster_a = cluster_ids[i]
-            base = cluster_a * n_clusters
-
-            for j in range(i + 1, n):
-
-                cluster_b = cluster_ids[j]
-                pair_key = base + cluster_b
-
-                shared_counts[pair_key] = (
-                    shared_counts.get(pair_key, 0) + 1
-                )
-
-    # --------------------------------------------------------
-    # Union-Find.
-    # --------------------------------------------------------
-
-    parent = list(range(n_clusters))
-    rank = [0] * n_clusters
-
-    def find(x):
-
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-
-        return x
-
-    def union(a, b):
-
-        root_a = find(a)
-        root_b = find(b)
-
-        if root_a == root_b:
-            return
-
-        if rank[root_a] < rank[root_b]:
-            parent[root_a] = root_b
-
-        elif rank[root_a] > rank[root_b]:
-            parent[root_b] = root_a
-
-        else:
-            parent[root_b] = root_a
-            rank[root_a] += 1
-
-    # --------------------------------------------------------
-    # Merge sufficiently overlapping clusters.
-    # --------------------------------------------------------
-
-    for pair_key, shared_count in shared_counts.items():
-
-        cluster_a, cluster_b = divmod(pair_key, n_clusters)
-
-        denominator = max(
-            cluster_sizes[cluster_a],
-            cluster_sizes[cluster_b],
-        )
-
-        if denominator == 0:
-            continue
-
-        overlap = shared_count / denominator
-
-        if overlap >= min_overlap:
-            union(cluster_a, cluster_b)
-
-    # --------------------------------------------------------
-    # Reconstruct merged clusters.
-    # --------------------------------------------------------
-
-    merged_clusters = {}
-
-    for cluster_id, cluster in enumerate(genome_clusters):
-
-        root = find(cluster_id)
-
-        if root not in merged_clusters:
-            merged_clusters[root] = set()
-
-        merged_clusters[root].update(cluster)
-
-    return list(merged_clusters.values())
 
 """
-Infer the most likely haplotype from a cluster of syntenic nodes.
+Infer the most likely haplotype from an ordered chain of nodes.
 
 Parameters
 ----------
-cluster_nodes : list
-    Ordered list of node dictionaries.
+ordered_nodes : list
+    Ordered list of node dictionaries resulting from the chaining process.
     Each node must contain a 'genomes' list holding haplotype IDs.
-
-weights : dict, optional
-    Weights used to combine the different metrics.
-
-tie_tolerance : float
-    Tolerance used to identify tied candidates.
+    Each haplotype contributes at most one vote per node.
 
 Returns
 -------
 dict
-    Best haplotype, confidence, coverage, continuity,
-    dominance, specificity and ranked candidates.
+    Inferred haplotype(s), confidence score and ranked candidates.
+    Each candidate contains its haplotype ID, number of supporting nodes
+    and coverage (proportion of chained nodes containing that haplotype).
+
+Notes
+-----
+The best haplotype(s) are those present in the largest number of chained
+nodes. All candidates tied for the highest count are returned.
 """
-def infer_haplotype_from_synteny(
-    cluster_nodes,
-    weights=None,
-    tie_tolerance=1e-6,
-):
+def infer_haplotypes_from_chain(ordered_nodes, nodes_by_name):
 
-
-    if weights is None:
-        weights = {
-            "coverage": 0.40,
-            "continuity": 0.30,
-            "dominance": 0.20,
-            "specificity": 0.10,
+    if not ordered_nodes:
+        return {
+            "best_haplotype": [],
+            "confidence": 0.0,
+            "candidates": [],
         }
 
-    empty_result = {
-        "best_haplotype": [],
-        "confidence": 0.0,
-        "margin": 0.0,
-        "coverage": 0.0,
-        "continuity": 0.0,
-        "dominance": 0.0,
-        "specificity": 0.0,
-        "candidates": [],
-    }
-
-    if not cluster_nodes:
-        return empty_result
-
-    # --------------------------------------------------------
-    # 1. Extract haplotypes from each node.
-    # --------------------------------------------------------
-
-    # Sort nodes by their genomic position.
-    ordered_nodes = sorted(
-        cluster_nodes,
-        key=lambda node: (
-            node.get("position_mean") is None,
-            node.get("position_mean")
-            if node.get("position_mean") is not None
-            else 0,
-        ),
-    )
-
-    node_haplotypes = []
+    haplotype_counts = {}
 
     for node in ordered_nodes:
+        node_name = node.get("name")
 
-        genomes = node.get("genomes", [])
+        # Retrieve the complete node data using its name
+        node_data = nodes_by_name.get(node_name, {})
+
+        genomes = node_data.get("genomes", [])
 
         if isinstance(genomes, str):
             genomes = [genomes]
 
-        node_haplotypes.append(list(genomes))
-
-    # All candidate haplotypes.
-    candidate_haplotypes = set()
-
-    for haplotypes in node_haplotypes:
-        candidate_haplotypes.update(haplotypes)
-
-    if not candidate_haplotypes:
-        return empty_result
-
-    n_nodes = len(node_haplotypes)
-
-    # --------------------------------------------------------
-    # 2. Evaluate each candidate haplotype.
-    # --------------------------------------------------------
-
-    results = []
-
-    for haplotype in candidate_haplotypes:
-
-        presence = [
-            haplotype in haplotypes
-            for haplotypes in node_haplotypes
-        ]
-
-        # ----------------------------------------
-        # Coverage
-        # ----------------------------------------
-
-        coverage = (
-            sum(presence) / n_nodes
-        )
-
-        # ----------------------------------------
-        # Continuity
-        # ----------------------------------------
-
-        if n_nodes > 1:
-
-            continuous_transitions = sum(
-                presence[i] and presence[i + 1]
-                for i in range(n_nodes - 1)
+        # Each haplotype contributes only one vote per node.
+        for haplotype in set(genomes):
+            haplotype_counts[haplotype] = (
+                haplotype_counts.get(haplotype, 0) + 1
             )
 
-            continuity = continuous_transitions / (n_nodes - 1)
+    if not haplotype_counts:
+        return {
+            "best_haplotype": [],
+            "confidence": 0.0,
+            "candidates": [],
+        }
 
-        else:
-            continuity = coverage
+    total_nodes = len(ordered_nodes)
 
-        # ----------------------------------------
-        # Dominance
-        # ----------------------------------------
-
-        dominance_values = []
-
-        for haplotypes in node_haplotypes:
-
-            if haplotypes:
-
-                frequency = (
-                    haplotypes.count(haplotype) / len(haplotypes)
-                )
-
-                dominance_values.append(frequency)
-
-            else:
-                dominance_values.append(0.0)
-
-        dominance = sum(dominance_values) / n_nodes
-
-        # ----------------------------------------
-        # Specificity
-        # ----------------------------------------
-
-        nodes_containing_haplotype = [
-            haplotypes
-            for haplotypes in node_haplotypes
-            if haplotype in haplotypes
-        ]
-
-        if nodes_containing_haplotype:
-
-            specific_nodes = sum(
-                len(set(haplotypes)) == 1
-                for haplotypes in nodes_containing_haplotype
-            )
-
-            specificity = (
-                specific_nodes / len(nodes_containing_haplotype)
-            )
-
-        else:
-            specificity = 0.0
-
-        # ----------------------------------------
-        # Weighted score
-        # ----------------------------------------
-
-        score = (
-            weights["coverage"] * coverage
-            + weights["continuity"] * continuity
-            + weights["dominance"] * dominance
-            + weights["specificity"] * specificity
-        )
-
-        results.append({
+    candidates = [
+        {
             "haplotype": haplotype,
-            "score": float(score),
-            "coverage": float(coverage),
-            "continuity": float(continuity),
-            "dominance": float(dominance),
-            "specificity": float(specificity),
-        })
+            "count": count,
+            "coverage": count / total_nodes,
+        }
+        for haplotype, count in haplotype_counts.items()
+    ]
 
-    # --------------------------------------------------------
-    # 3. Rank candidates.
-    # --------------------------------------------------------
-
-    results.sort(
-        key=lambda x: x["score"],
+    # Sort candidates by decreasing number of supporting nodes.
+    candidates.sort(
+        key=lambda candidate: candidate["count"],
         reverse=True,
     )
 
-    best_score = results[0]["score"]
+    best_count = candidates[0]["count"]
 
     best_haplotypes = [
         candidate["haplotype"]
-        for candidate in results
-        if abs(candidate["score"] - best_score) <= tie_tolerance
+        for candidate in candidates
+        if candidate["count"] == best_count
     ]
-
-    second_score = (
-        results[1]["score"]
-        if len(results) > 1 else 0.0
-    )
-
-    margin = best_score - second_score
-
-    best_candidate = results[0]
 
     return {
         "best_haplotype": best_haplotypes,
-        "confidence": float(best_score),
-        "margin": float(margin),
-        "coverage": best_candidate["coverage"],
-        "continuity": best_candidate["continuity"],
-        "dominance": best_candidate["dominance"],
-        "specificity": best_candidate["specificity"],
-        "candidates": results,
+        "confidence": best_count / total_nodes,
+        "candidates": candidates,
     }
-
 
 
 """
@@ -1493,7 +1213,7 @@ def cluster_selected_seeds(
 ):
     if max_distance is None or max_distance < 0:
         if max_distance is None:
-            max_distance = max(10000, 0.1 * len(query.sequence))
+            max_distance = max(1000, 0.1 * len(query.sequence))
         else:
             raise ValueError("max_distance must be >= 0.")
 
@@ -1864,9 +1584,7 @@ def cluster_selected_seeds(
             # Infer the most likely haplotype.
             # ------------------------------------------------
 
-            haplotype_result = infer_haplotype_from_synteny(
-                cluster_nodes=cluster_nodes,
-            )
+            haplotype_result = infer_haplotypes_from_chain(chain_result["ordered_nodes"], nodes_by_name)
 
             # ------------------------------------------------
             # Calculate region k-mer metrics.

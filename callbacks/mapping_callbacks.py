@@ -818,7 +818,12 @@ def execute_mapping_job(job_data, reference_genome):
                                     if annotation
                                 )
                             ),
-                            "size": region.get("total_size"),
+                            "size": (
+                                positions.get("max") - positions.get("min")
+                                if positions.get("min") is not None
+                                and positions.get("max") is not None
+                                else region.get("total_size")
+                            ),
                             "mean_start": region.get("position_min"),
                             "mean_stop": region.get("position_max"),
                             "query_coverage": region.get("query_kmer_coverage"),

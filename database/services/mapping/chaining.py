@@ -458,9 +458,7 @@ def _select_candidates(candidates):
 
         p = previous[i] + 1
 
-        new_cov = (
-            coverage[p] + candidate["interval_coverage"]
-        )
+        new_cov = coverage[p] + candidate["interval_coverage"]
 
         new_count = count[p] + 1
         new_score = score[p] + candidate["score"]
