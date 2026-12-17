@@ -396,11 +396,6 @@ def charger_demo_values():
     Input("url", "pathname")
 )
 def display_page(pathname):
-
-    print("\n========== DISPLAY PAGE ==========")
-    print("PATHNAME:", pathname)
-    print("TRIGGERED:", ctx.triggered)
-    print("==================================")
     demo_data = {}
     if pathname in ["/", "", None]:
         return home.layout(), demo_data

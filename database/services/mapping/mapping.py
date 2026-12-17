@@ -166,29 +166,17 @@ def select_seed_indices(
 
     if timings:
         logger.debug("\n--- DEBUG INITIAL FILTER ---")
-        logger.debug("Query unique k-mers:", query_kmer_count)
-        logger.debug("Original min_query_coverage:", min_query_coverage)
-        logger.debug("Adaptive min_query_coverage:", adaptive_min_query_coverage)
-        logger.debug("Adaptive min_query_matches:", min_query_matches)
-        logger.debug("Candidates:", len(candidate_indices))
+        logger.debug(f"Query unique k-mers: {query_kmer_count}")
+        logger.debug(f"Original min_query_coverage:, {min_query_coverage}")
+        logger.debug(f"Adaptive min_query_coverage:{adaptive_min_query_coverage}")
+        logger.debug(f"Adaptive min_query_matches: {min_query_matches}")
+        logger.debug(f"Candidates: {len(candidate_indices)}")
 
-        logger.debug(
-            "Priority 1:",
-            np.sum(
-                candidate_query_coverage >= adaptive_min_query_coverage
-            )
-        )
+        logger.debug(f"Priority 1:{np.sum(candidate_query_coverage >= adaptive_min_query_coverage)}")
 
-        logger.debug(
-            "Candidate indices hash:",
-            hash(candidate_indices.tobytes())
-        )
+        logger.debug(f"Candidate indices hash:{hash(candidate_indices.tobytes())}")
 
-        logger.debug(
-            "Candidate query coverage min/max:",
-            candidate_query_coverage.min(),
-            candidate_query_coverage.max()
-        )
+        logger.debug(f"Candidate query coverage min/max: {candidate_query_coverage.min()}/{candidate_query_coverage.max()}")
 
     # --------------------------------------------------------
     # Priority 1: Query coverage
@@ -249,12 +237,9 @@ def select_seed_indices(
 
     if timings:
         logger.debug("\n--- DEBUG PRIORITY 2 ---")
-        logger.debug("Priority 2 eligible:", np.sum(second_priority_mask))
+        logger.debug(f"Priority 2 eligible:{np.sum(second_priority_mask)}")
 
-        logger.debug(
-            "Priority 2 indices hash:",
-            hash(np.flatnonzero(second_priority_mask).tobytes())
-        )
+        logger.debug(f"Priority 2 indices hash:{hash(np.flatnonzero(second_priority_mask).tobytes())}")
 
     # --------------------------------------------------------
     # Priority 3: Remaining small nodes
@@ -280,7 +265,7 @@ def select_seed_indices(
     # --------------------------------------------------------
 
     if timings:
-        logger.debug("Selected second hash:",hash(selected_second.tobytes()))
+        logger.debug(f"Selected second hash:{hash(selected_second.tobytes())}")
 
     selected_indices = np.concatenate((
         priority_indices,
@@ -347,18 +332,13 @@ def select_seed_indices_old(
 
 
     logger.debug("\n--- DEBUG INITIAL FILTER ---")
-    logger.debug("min_query_coverage:", min_query_coverage)
-    logger.debug("Candidates:", len(candidate_indices))
-    logger.debug("Priority 1:", np.sum(
-        query_coverage[candidate_indices] >= min_query_coverage
-    ))
+    logger.debug(f"min_query_coverage:{min_query_coverage}")
+    logger.debug(f"Candidates:{len(candidate_indices)}")
+    logger.debug(f"Priority 1:{np.sum(query_coverage[candidate_indices] >= min_query_coverage)}")
 
-    logger.debug("Candidate indices hash:",
-          hash(candidate_indices.tobytes()))
+    logger.debug(f"Candidate indices hash:{hash(candidate_indices.tobytes())}")
 
-    logger.debug("Candidate query coverage min/max:",
-          candidate_query_coverage.min() if len(candidate_indices) else None,
-          candidate_query_coverage.max() if len(candidate_indices) else None)
+    logger.debug(f"Candidate query coverage min/max: {candidate_query_coverage.min() if len(candidate_indices) else None}/{candidate_query_coverage.max() if len(candidate_indices) else None}")
     # --------------------------------------------------------
     # Priority 1: Query coverage
     # --------------------------------------------------------
@@ -423,10 +403,9 @@ def select_seed_indices_old(
     remaining_slots -= len(selected_second)
 
     logger.debug("\n--- DEBUG PRIORITY 2 ---")
-    logger.debug("Priority 2 eligible:", np.sum(second_priority_mask))
+    logger.debug(f"Priority 2 eligible:{np.sum(second_priority_mask)}")
 
-    logger.debug("Priority 2 indices hash:",
-          hash(np.flatnonzero(second_priority_mask).tobytes()))
+    logger.debug(f"Priority 2 indices hash:{hash(np.flatnonzero(second_priority_mask).tobytes())}")
     # --------------------------------------------------------
     # Priority 3: Remaining small nodes
     # --------------------------------------------------------
@@ -454,8 +433,7 @@ def select_seed_indices_old(
     # --------------------------------------------------------
     # Final selection
     # --------------------------------------------------------
-    logger.debug("Selected second hash:",
-          hash(selected_second.tobytes()))
+    logger.debug(f"Selected second hash:{hash(selected_second.tobytes())}")
     selected_indices = np.concatenate((
         priority_indices,
         selected_second,
