@@ -256,8 +256,20 @@ def get_color_palette(n):
 
 #Merge the data of nodes to be removed into their predecessor node.
 def merge_node_data(df, nodes_to_remove, predecessors):
-
     df = df.copy()
+
+    # Ensure seed-related columns exist
+    if "seed" not in df.columns:
+        df["seed"] = False
+
+    if "seed_kmers" not in df.columns:
+        df["seed_kmers"] = 0
+
+    if "coverage" not in df.columns:
+        df["coverage"] = 0.0
+
+    if "mapping_k" not in df.columns:
+        df["mapping_k"] = 0
 
     # Fast lookup
     name_to_idx = dict(zip(df["name"], df.index))
@@ -313,12 +325,12 @@ def merge_node_data(df, nodes_to_remove, predecessors):
         # SEED / COVERAGE
         # =========================================================
 
+
         seed_n = bool(row_n.get("seed", False))
         seed_kmers_n = row_n.get("seed_kmers", 0) or 0
 
-        seed_pred = bool(df.at[idx_pred, "seed"]) if "seed" in df.columns else False
-        seed_kmers_pred = df.at[idx_pred, "seed_kmers"] if "seed_kmers" in df.columns else 0
-        seed_kmers_pred = seed_kmers_pred or 0
+        seed_pred = bool(df.at[idx_pred, "seed"])
+        seed_kmers_pred = df.at[idx_pred, "seed_kmers"] or 0
 
         merged_seed_kmers = seed_kmers_pred + seed_kmers_n
 
@@ -341,20 +353,21 @@ def merge_node_data(df, nodes_to_remove, predecessors):
         # =========================================================
 
         if merged_seed:
+            k = df.at[idx_pred, "mapping_k"]
 
-            k = int(df.at[idx_pred, "mapping_k"])
-
-            total_possible_kmers = max(0, int(merged_size) - k + 1)
-
-            if total_possible_kmers > 0:
-                merged_coverage = (
-                        merged_seed_kmers / total_possible_kmers
-                )
+            if pd.isna(k) or k <= 0:
+                df.at[idx_pred, "coverage"] = 0.0
             else:
-                merged_coverage = 0.0
+                k = int(k)
 
-            df.at[idx_pred, "coverage"] = min(merged_coverage, 1.0)
+                total_possible_kmers = max(0, int(merged_size) - k + 1)
 
+                if total_possible_kmers > 0:
+                    merged_coverage = merged_seed_kmers / total_possible_kmers
+                else:
+                    merged_coverage = 0.0
+
+                df.at[idx_pred, "coverage"] = min(merged_coverage, 1.0)
         else:
             df.at[idx_pred, "coverage"] = 0.0
 
