@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ---
 
+## [In progress]
+### Added
+- Mapping functionality.
+- New layouts: 
+  - reference layout allows to visualize a reference path in a linear way
+  - linear layout allows to choose the best reference as a linear path
+
+### Changed
+- GFA loading: performance upgrade and requires less memory to allow large pangenome with smaller configuration.
+- GFA loading: it is now possible to load a zipped gfa file (gfa.gz).
+
+
+### Fixed
+- Annotation loading: chromosome named like chr_x was transformed into _x, this has been fixed and the chromosome is named x.
+- Update reset data functionality to be more portable.
+
+
 ## [1.6.1]
 ### Added
 - 
