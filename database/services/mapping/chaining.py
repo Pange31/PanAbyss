@@ -623,6 +623,7 @@ def _assign_physical_nodes(
                 "n_segments": int(candidate["n_segments"]),
                 "annotations": node.get("annotations") or [],
                 "_candidate": candidate,
+                "mapped_kmers": int(candidate["score"]),
             })
 
     assigned.sort(
@@ -981,6 +982,7 @@ def build_chain(
             "query_end": node["query_end"],
             "n_segments": node["n_segments"],
             "annotations": node["annotations"],
+            "mapped_kmers": node["mapped_kmers"],
         })
 
     return {

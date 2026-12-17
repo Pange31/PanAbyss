@@ -309,10 +309,54 @@ def merge_node_data(df, nodes_to_remove, predecessors):
         # Node being merged (never modified)
         row_n = name_to_row[n]
 
+        # =========================================================
+        # SEED / COVERAGE
+        # =========================================================
+
+        seed_n = bool(row_n.get("seed", False))
+        seed_kmers_n = row_n.get("seed_kmers", 0) or 0
+
+        seed_pred = bool(df.at[idx_pred, "seed"]) if "seed" in df.columns else False
+        seed_kmers_pred = df.at[idx_pred, "seed_kmers"] if "seed_kmers" in df.columns else 0
+        seed_kmers_pred = seed_kmers_pred or 0
+
+        merged_seed_kmers = seed_kmers_pred + seed_kmers_n
+
+        merged_seed = seed_pred or seed_n
+
+        df.at[idx_pred, "seed"] = merged_seed
+        df.at[idx_pred, "seed_kmers"] = merged_seed_kmers
+
+        # =========================================================
         # SIZE
+        # =========================================================
+
         size_n = row_n.get("size", 0) or 0
         size_pred = df.at[idx_pred, "size"]
-        df.at[idx_pred, "size"] = size_pred + size_n
+        merged_size = size_pred + size_n
+        df.at[idx_pred, "size"] = merged_size
+
+        # =========================================================
+        # RECALCUL COVERAGE
+        # =========================================================
+
+        if merged_seed:
+
+            k = int(df.at[idx_pred, "mapping_k"])
+
+            total_possible_kmers = max(0, int(merged_size) - k + 1)
+
+            if total_possible_kmers > 0:
+                merged_coverage = (
+                        merged_seed_kmers / total_possible_kmers
+                )
+            else:
+                merged_coverage = 0.0
+
+            df.at[idx_pred, "coverage"] = min(merged_coverage, 1.0)
+
+        else:
+            df.at[idx_pred, "coverage"] = 0.0
 
 
         # FEATURES
@@ -629,10 +673,22 @@ def compute_graph_elements(data, ref_genome, selected_genomes, size_min, all_gen
         for _, row in df.iterrows():
             node_style = "default"
             classes = "main-node" if row['ref_node'] == row['name'] else "degenerate-node"
-            if exons :
+            if exons:
                 if "features" in row and "exon" in row['features']:
-                    node_style="exon"
-            node_color = flow_to_rgb(row['flow'],node_style,exons_color)
+                    node_style = "exon"
+            # Seed nodes: grayscale according to coverage
+            seed = row.get("seed", False)
+            seed = seed is True or str(seed).lower() == "true"
+
+            coverage = row.get("coverage", 0.0)
+            coverage = 0.0 if pd.isna(coverage) else float(coverage)
+            coverage = max(0.0, min(coverage, 1.0))
+            if seed and coverage > 0:
+                min_gray = 102  # #666666 pour coverage = 0
+                gray = round(min_gray * (1.0 - coverage))
+                node_color = f"rgb({gray},{gray},{gray})"
+            else:
+                node_color = flow_to_rgb(row['flow'], node_style, exons_color)
 
             # if genes_color:
             #     genes = row.get("genes_names") or []
@@ -656,7 +712,9 @@ def compute_graph_elements(data, ref_genome, selected_genomes, size_min, all_gen
                     'features': row.get('features'),
                     'exons': row.get('exons'),
                     'color': node_color,
-                    'position': row.get(position_field)
+                    'position': row.get(position_field),
+                    'seed': row.get('seed', False),
+                    'coverage': row.get('coverage', 0),
                 },
                 'position': {'x': row['x'], 'y': row['y']},
                 'classes':classes
@@ -1989,7 +2047,15 @@ def display_element_data(selected_nodes, selected_edges):
                 ),
                 html.Span(
                     f"Flow : {node_data.get('flow')}"
-                )
+                ),
+
+                (
+                    html.Span(
+                        f" | Seed coverage : {node_data.get('coverage', 0.0):.3f}"
+                    )
+                    if node_data.get("seed") is True
+                    else None
+                ),
             ]),
 
             html.Div(

@@ -606,11 +606,8 @@ def display_mapping_status(results_store, pathname):
 
 @app.callback(
     Output("mapping-results-store", "data"),
-
     Input("mapping-job-store", "data"),
-
     State("mapping-reference-genome", "value",allow_optional=True),
-
     running=[
         (
                 Output("spinner-container", "style"),
@@ -622,8 +619,6 @@ def display_mapping_status(results_store, pathname):
     prevent_initial_call=True,
 )
 def execute_mapping_job(job_data, reference_genome):
-
-
     if not job_data:
         raise PreventUpdate
 
@@ -635,9 +630,7 @@ def execute_mapping_job(job_data, reference_genome):
         raise PreventUpdate
 
     job_id = job_data["job_id"]
-
     reference_genome = job_data["reference_genome"]
-
     sequences = job_data["sequences"]
 
     # --------------------------------------------------------
@@ -645,21 +638,16 @@ def execute_mapping_job(job_data, reference_genome):
     # --------------------------------------------------------
 
     if get_mapping_job_status(job_id) != "RUNNING":
-
         raise PreventUpdate
 
-    logger.info(
-        f"Executing mapping job {job_id}"
-    )
+    logger.info(f"Executing mapping job {job_id}")
 
     # --------------------------------------------------------
     # Retrieve default index configuration
     # --------------------------------------------------------
 
     try:
-
         k, canonical = get_default_mapping_index()
-
         logger.info(
             f"Mapping index configuration: "
             f"k={k}, canonical={canonical}"
@@ -667,16 +655,8 @@ def execute_mapping_job(job_data, reference_genome):
 
 
     except Exception as e:
-
         logger.exception("Unable to retrieve mapping index")
-
-        update_mapping_job_status(
-
-            job_id,
-
-            "ERROR"
-
-        )
+        update_mapping_job_status(job_id,"ERROR")
 
         return (
             {
@@ -798,7 +778,7 @@ def execute_mapping_job(job_data, reference_genome):
 
                     rows = []
 
-                    for region in regions:
+                    for region_id, region in enumerate(regions):
                         haplotype_info = region.get("haplotype_inference", {})
                         best_haplotypes = haplotype_info.get("best_haplotype", [])
 
@@ -808,9 +788,12 @@ def execute_mapping_job(job_data, reference_genome):
                         positions = genome_positions.get(reference_genome, {})
 
                         row = {
+                            "region_id": region_id,
+
                             "chromosome": region.get("chromosome", ""),
                             "start": positions.get("min"),
                             "stop": positions.get("max"),
+
                             "annotations": ", ".join(
                                 dict.fromkeys(
                                     annotation
@@ -818,19 +801,23 @@ def execute_mapping_job(job_data, reference_genome):
                                     if annotation
                                 )
                             ),
+
                             "size": (
                                 positions.get("max") - positions.get("min")
                                 if positions.get("min") is not None
-                                and positions.get("max") is not None
+                                   and positions.get("max") is not None
                                 else region.get("total_size")
                             ),
+
                             "mean_start": region.get("position_min"),
                             "mean_stop": region.get("position_max"),
                             "query_coverage": region.get("query_kmer_coverage"),
                             "score": region.get("score"),
                             "best_haplotypes": ", ".join(best_haplotypes),
                             "genome": reference_genome,
+
                             "genome_positions": region.get("genome_positions", {}),
+                            "ordered_nodes": region.get("ordered_nodes", []),
                         }
 
                         rows.append(row)
@@ -1084,7 +1071,8 @@ def restore_mapping_interface(pathname, results_store, selected_sequence):
     # Mettre à jour la table selon la sélection
     #table_data = results.get(selected_sequence, [])
     table_data = [
-        {k: v for k, v in row.items() if k != "genome_positions"}
+        {k: v for k, v in row.items()
+         if k not in ("genome_positions", "ordered_nodes")}
         for row in results.get(selected_sequence, [])
     ]
     info = (
@@ -1115,12 +1103,14 @@ def restore_mapping_interface(pathname, results_store, selected_sequence):
     Output("home-page-store","data", allow_duplicate=True),
     Output("tabs-navigation", "value", allow_duplicate=True),
 
-    Input("mapping-results-table","selected_rows"),
+    Input("mapping-results-table", "derived_virtual_selected_rows"),
 
-    State("mapping-results-table","data"),
-    State("shared_storage_nodes","data"),
-    State("home-page-store","data"),
-    State("global_parameters","data"),
+    State("mapping-results-table", "derived_virtual_data"),
+    State("shared_storage_nodes", "data"),
+    State("home-page-store", "data"),
+    State("global_parameters", "data"),
+    State("mapping-results-store", "data"),
+    State("mapping-query-selection", "value"),
 
     running=[
 
@@ -1146,7 +1136,9 @@ def handle_mapping_row_selection(
     table_data,
     data,
     home_page_data,
-    global_parameters
+    global_parameters,
+    results_store,
+    selected_sequence
 ):
 
     redirect = "/mapping"
@@ -1176,12 +1168,33 @@ def handle_mapping_row_selection(
     # --------------------------------------------------------
     # Selected region
     # --------------------------------------------------------
-
     row = table_data[selected_rows[0]]
 
     logger.debug(
         f"Selected mapping region: {row}"
     )
+
+    region_id = row["region_id"]
+    logger.debug(f"Mapping: selected region : {region_id}")
+    full_rows = (
+        results_store.get("results", {}).get(selected_sequence, [])
+        if results_store
+        else []
+    )
+
+    mapping_region = next(
+        (
+            region
+            for region in full_rows
+            if region.get("region_id") == region_id
+        ),
+        None
+    )
+
+    if mapping_region is None:
+        logger.error(f"Unable to find mapping region with ID {region_id}")
+        raise PreventUpdate
+
 
     # Check genomic coordinates
     start = row.get("start")
@@ -1249,7 +1262,7 @@ def handle_mapping_row_selection(
                 )
 
         # ----------------------------------------------------
-        # Retrieve nodes
+        # Retrieve nodes from Neo4j
         # ----------------------------------------------------
 
         nodes, return_metadata = get_nodes_by_region(
@@ -1258,8 +1271,33 @@ def handle_mapping_row_selection(
             start,
             stop,
             min_node_size=min_node_size,
-            max_nodes_number=max_nodes_from_db
+            max_nodes_number=max_nodes_from_db,
+            use_anchor=False
+        )
 
+        # ----------------------------------------------------
+        # Retrieve mapping configuration
+        # ----------------------------------------------------
+        k, canonical = get_default_mapping_index()
+
+        # ----------------------------------------------------
+        # Retrieve ordered mapping nodes
+        # ----------------------------------------------------
+
+        ordered_nodes = mapping_region.get("ordered_nodes", [])
+        # ----------------------------------------------------
+        # Enrich Neo4j nodes
+        # ----------------------------------------------------
+        nodes = enrich_nodes_with_mapping(
+            nodes,
+            ordered_nodes,
+            k
+        )
+
+        logger.debug(
+            f"Mapping enrichment: "
+            f"{sum(1 for node in nodes.values() if node.get('seed'))} "
+            f"seed nodes among {len(nodes)} retrieved nodes"
         )
 
         # ----------------------------------------------------
@@ -1290,23 +1328,14 @@ def handle_mapping_row_selection(
         # ----------------------------------------------------
         # Update home page state
         # ----------------------------------------------------
-
         home_page_data["selected_genome"] = genome
-
         home_page_data["selected_chromosome"] = chromosome
-
         home_page_data["start"] = start
-
         home_page_data["end"] = stop
-
         home_page_data["gene_name"] = ""
-
         home_page_data["gene_id"] = ""
-
         home_page_data["feature_value"] = ""
-
         home_page_data["feature_name"] = ""
-
         home_page_data["search_return_metadata"] = return_metadata
 
         # ----------------------------------------------------
@@ -1314,42 +1343,26 @@ def handle_mapping_row_selection(
         # ----------------------------------------------------
 
         redirect = "/"
-
         return (
-
             html.Div([
-
-                html.P(
-                    f"Found nodes into the region: {len(nodes)}"
-                )
-
+                html.P(f"Found nodes into the region: {len(nodes)}")
             ]),
-
             redirect,
-
             home_page_data,
-
             redirect
 
         )
 
     except Exception as e:
-
-        logger.exception(
-            "Unable to retrieve selected mapping region"
-        )
+        logger.exception("Unable to retrieve selected mapping region")
 
         return (
-
             html.Div(
                 f"Error: {e}",
                 style={"color": "red"}
             ),
-
             "/mapping",
-
             home_page_data,
-
             "/mapping"
 
         )
@@ -1384,7 +1397,7 @@ def update_mapping_table_coordinates(
         updated_row = {
             key: value
             for key, value in row.items()
-            if key != "genome_positions"
+            if key not in ("genome_positions", "ordered_nodes")
         }
 
         updated_row.update({
@@ -1396,3 +1409,52 @@ def update_mapping_table_coordinates(
         updated_data.append(updated_row)
 
     return updated_data
+
+"""
+Add mapping information to Neo4j nodes.
+
+Matching nodes receive:
+    seed = True
+    coverage = mapped_kmers / total_possible_kmers
+"""
+def enrich_nodes_with_mapping(nodes, ordered_nodes, k):
+    mapping_by_name = {
+        item["name"]: item
+        for item in ordered_nodes
+    }
+
+    for node_name, node_value in nodes.items():
+
+        # Initialisation pour tous les nœuds
+        node_value["seed"] = False
+        node_value["coverage"] = 0.0
+        node_value["seed_kmers"] = 0
+        node_value["mapping_k"] = k
+
+        mapping_info = mapping_by_name.get(node_name)
+
+        if mapping_info is None:
+            continue
+
+        mapped_kmers = mapping_info.get("mapped_kmers", 0)
+        node_size = node_value.get("size")
+
+        if node_size is None:
+            logger.warning(
+                f"Node {node_name} has no size, coverage set to 0"
+            )
+            continue
+
+        total_possible_kmers = max(0, int(node_size) - k + 1)
+
+        coverage = (
+            mapped_kmers / total_possible_kmers
+            if total_possible_kmers > 0
+            else 0.0
+        )
+
+        node_value["seed"] = True
+        node_value["seed_kmers"] = mapped_kmers
+        node_value["coverage"] = min(coverage, 1.0)
+
+    return nodes
