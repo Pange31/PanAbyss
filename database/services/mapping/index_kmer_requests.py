@@ -969,8 +969,8 @@ def get_encoded_kmer_node_counts_batch(
     found_mask = counts > 0
 
     if not np.any(found_mask):
-        print("[TIMING] Index loading:       {:.3f} s".format(t_load))
-        print("[TIMING] No matching k-mers.")
+        logger.debug("[TIMING] Index loading:       {:.3f} s".format(t_load))
+        logger.debug("[TIMING] No matching k-mers.")
 
         if return_node_kmer_index:
             return (

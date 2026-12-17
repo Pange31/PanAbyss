@@ -165,26 +165,26 @@ def select_seed_indices(
     candidate_node_sizes = node_sizes[candidate_indices]
 
     if timings:
-        print("\n--- DEBUG INITIAL FILTER ---")
-        print("Query unique k-mers:", query_kmer_count)
-        print("Original min_query_coverage:", min_query_coverage)
-        print("Adaptive min_query_coverage:", adaptive_min_query_coverage)
-        print("Adaptive min_query_matches:", min_query_matches)
-        print("Candidates:", len(candidate_indices))
+        logger.debug("\n--- DEBUG INITIAL FILTER ---")
+        logger.debug("Query unique k-mers:", query_kmer_count)
+        logger.debug("Original min_query_coverage:", min_query_coverage)
+        logger.debug("Adaptive min_query_coverage:", adaptive_min_query_coverage)
+        logger.debug("Adaptive min_query_matches:", min_query_matches)
+        logger.debug("Candidates:", len(candidate_indices))
 
-        print(
+        logger.debug(
             "Priority 1:",
             np.sum(
                 candidate_query_coverage >= adaptive_min_query_coverage
             )
         )
 
-        print(
+        logger.debug(
             "Candidate indices hash:",
             hash(candidate_indices.tobytes())
         )
 
-        print(
+        logger.debug(
             "Candidate query coverage min/max:",
             candidate_query_coverage.min(),
             candidate_query_coverage.max()
@@ -248,10 +248,10 @@ def select_seed_indices(
     remaining_slots -= len(selected_second)
 
     if timings:
-        print("\n--- DEBUG PRIORITY 2 ---")
-        print("Priority 2 eligible:", np.sum(second_priority_mask))
+        logger.debug("\n--- DEBUG PRIORITY 2 ---")
+        logger.debug("Priority 2 eligible:", np.sum(second_priority_mask))
 
-        print(
+        logger.debug(
             "Priority 2 indices hash:",
             hash(np.flatnonzero(second_priority_mask).tobytes())
         )
@@ -280,7 +280,7 @@ def select_seed_indices(
     # --------------------------------------------------------
 
     if timings:
-        print("Selected second hash:",hash(selected_second.tobytes()))
+        logger.debug("Selected second hash:",hash(selected_second.tobytes()))
 
     selected_indices = np.concatenate((
         priority_indices,
@@ -289,16 +289,16 @@ def select_seed_indices(
     ))
 
     if timings:
-        print("\n------------------------------------")
-        print(f"STEP 1 selected:           {len(priority_indices):,}")
-        print(f"STEP 2 selected:           {len(selected_second):,}")
-        print(f"STEP 3 selected:           {len(selected_third):,}")
-        print("------------------------------------")
-        print(
+        logger.debug("\n------------------------------------")
+        logger.debug(f"STEP 1 selected:           {len(priority_indices):,}")
+        logger.debug(f"STEP 2 selected:           {len(selected_second):,}")
+        logger.debug(f"STEP 3 selected:           {len(selected_third):,}")
+        logger.debug("------------------------------------")
+        logger.debug(
             f"FINAL SELECTION:           "
             f"{len(selected_indices):,}/{max_selected_seeds:,}"
         )
-        print("====================================\n")
+        logger.debug("====================================\n")
 
     return candidate_indices, selected_indices
 
@@ -346,17 +346,17 @@ def select_seed_indices_old(
     candidate_node_sizes = node_sizes[candidate_indices]
 
 
-    print("\n--- DEBUG INITIAL FILTER ---")
-    print("min_query_coverage:", min_query_coverage)
-    print("Candidates:", len(candidate_indices))
-    print("Priority 1:", np.sum(
+    logger.debug("\n--- DEBUG INITIAL FILTER ---")
+    logger.debug("min_query_coverage:", min_query_coverage)
+    logger.debug("Candidates:", len(candidate_indices))
+    logger.debug("Priority 1:", np.sum(
         query_coverage[candidate_indices] >= min_query_coverage
     ))
 
-    print("Candidate indices hash:",
+    logger.debug("Candidate indices hash:",
           hash(candidate_indices.tobytes()))
 
-    print("Candidate query coverage min/max:",
+    logger.debug("Candidate query coverage min/max:",
           candidate_query_coverage.min() if len(candidate_indices) else None,
           candidate_query_coverage.max() if len(candidate_indices) else None)
     # --------------------------------------------------------
@@ -422,10 +422,10 @@ def select_seed_indices_old(
 
     remaining_slots -= len(selected_second)
 
-    print("\n--- DEBUG PRIORITY 2 ---")
-    print("Priority 2 eligible:", np.sum(second_priority_mask))
+    logger.debug("\n--- DEBUG PRIORITY 2 ---")
+    logger.debug("Priority 2 eligible:", np.sum(second_priority_mask))
 
-    print("Priority 2 indices hash:",
+    logger.debug("Priority 2 indices hash:",
           hash(np.flatnonzero(second_priority_mask).tobytes()))
     # --------------------------------------------------------
     # Priority 3: Remaining small nodes
@@ -454,7 +454,7 @@ def select_seed_indices_old(
     # --------------------------------------------------------
     # Final selection
     # --------------------------------------------------------
-    print("Selected second hash:",
+    logger.debug("Selected second hash:",
           hash(selected_second.tobytes()))
     selected_indices = np.concatenate((
         priority_indices,
@@ -463,13 +463,13 @@ def select_seed_indices_old(
     ))
 
     if timings:
-        print("\n------------------------------------")
-        print(f"STEP 1 selected:           {len(priority_indices):,}")
-        print(f"STEP 2 selected:           {len(selected_second):,}")
-        print(f"STEP 3 selected:           {len(selected_third):,}")
-        print("------------------------------------")
-        print(f"FINAL SELECTION:           {len(selected_indices):,}/{max_selected_seeds:,}")
-        print("====================================\n")
+        logger.debug("\n------------------------------------")
+        logger.debug(f"STEP 1 selected:           {len(priority_indices):,}")
+        logger.debug(f"STEP 2 selected:           {len(selected_second):,}")
+        logger.debug(f"STEP 3 selected:           {len(selected_third):,}")
+        logger.debug("------------------------------------")
+        logger.debug(f"FINAL SELECTION:           {len(selected_indices):,}/{max_selected_seeds:,}")
+        logger.debug("====================================\n")
 
     return candidate_indices, selected_indices
 
@@ -1217,9 +1217,7 @@ def cluster_selected_seeds(
         else:
             raise ValueError("max_distance must be >= 0.")
 
-    logger.debug(
-        f"Clustering selected seeds with max distance {max_distance}."
-    )
+    logger.debug(f"Clustering selected seeds with max distance {max_distance}.")
 
     if min_nodes < 1:
         raise ValueError("min_nodes must be >= 1.")
@@ -1747,17 +1745,13 @@ def cluster_selected_seeds(
     # Print chromosome statistics.
     # --------------------------------------------------------
 
-    logger.debug(
-        "\n========== CHROMOSOME REGION STATISTICS =========="
-    )
+    logger.debug("\n========== CHROMOSOME REGION STATISTICS ==========")
 
     for chromosome, stats in chromosome_stats.items():
 
         logger.debug(f"\nChromosome: {chromosome}")
 
-        logger.debug(
-            f"Number of regions: {stats['n_regions']}"
-        )
+        logger.debug(f"Number of regions: {stats['n_regions']}")
 
         sorted_stats = sorted(
             stats["regions"],
@@ -1765,24 +1759,24 @@ def cluster_selected_seeds(
             reverse=True,
         )
 
-        for index, region in enumerate(
-            sorted_stats,
-            start=1,
-        ):
+        # for index, region in enumerate(
+        #     sorted_stats,
+        #     start=1,
+        # ):
 
-            logger.debug(
-                f"  Region {index}: "
-                f"score={region['score']:.3f}, "
-                f"nodes={region['n_nodes']}, "
-                f"n_kmers={region['n_kmers']}, "
-                f"total size={region['total_size']}, "
-                f"best haplotypes={region['best_haplotype']}, "
-                f"query_kmer_coverage="
-                f"{region['query_kmer_coverage']:.2f}%, "
-                f"shared_kmers={region['n_shared_kmers']}, "
-                f"start={region['position_min']}, "
-                f"end={region['position_max']}"
-            )
+            # logger.debug(
+            #     f"  Region {index}: "
+            #     f"score={region['score']:.3f}, "
+            #     f"nodes={region['n_nodes']}, "
+            #     f"n_kmers={region['n_kmers']}, "
+            #     f"total size={region['total_size']}, "
+            #     f"best haplotypes={region['best_haplotype']}, "
+            #     f"query_kmer_coverage="
+            #     f"{region['query_kmer_coverage']:.2f}%, "
+            #     f"shared_kmers={region['n_shared_kmers']}, "
+            #     f"start={region['position_min']}, "
+            #     f"end={region['position_max']}"
+            # )
 
     logger.debug(
         "\n================================================="

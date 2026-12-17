@@ -847,7 +847,6 @@ def execute_mapping_job(job_data, reference_genome):
                     mapping_results[sequence_id] = rows
 
                     mapping_results[sequence_id] = rows
-                    logger.debug(mapping_results)
 
                     logger.debug(
                         f"Mapping completed for {sequence_id}: "
@@ -1036,9 +1035,6 @@ def execute_mapping_job(job_data, reference_genome):
         f"Mapping job {job_id} finished "
         f"with status {final_status}"
     )
-    print("\n===== FINAL RESULTS STORE =====")
-    print(results_store)
-    print("===============================\n")
     return results_store
 
 
@@ -1179,9 +1175,7 @@ def handle_mapping_row_selection(
     # --------------------------------------------------------
     row = table_data[selected_rows[0]]
 
-    logger.debug(
-        f"Selected mapping region: {row}"
-    )
+    logger.debug(f"Selected mapping region: {row}")
 
     region_id = row["region_id"]
     logger.debug(f"Mapping: selected region : {region_id}")
