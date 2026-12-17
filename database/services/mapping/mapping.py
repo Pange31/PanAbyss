@@ -1745,42 +1745,42 @@ def cluster_selected_seeds(
     # Print chromosome statistics.
     # --------------------------------------------------------
 
-    logger.debug("\n========== CHROMOSOME REGION STATISTICS ==========")
-
-    for chromosome, stats in chromosome_stats.items():
-
-        logger.debug(f"\nChromosome: {chromosome}")
-
-        logger.debug(f"Number of regions: {stats['n_regions']}")
-
-        sorted_stats = sorted(
-            stats["regions"],
-            key=lambda region: region["score"],
-            reverse=True,
-        )
-
-        # for index, region in enumerate(
-        #     sorted_stats,
-        #     start=1,
-        # ):
-
-            # logger.debug(
-            #     f"  Region {index}: "
-            #     f"score={region['score']:.3f}, "
-            #     f"nodes={region['n_nodes']}, "
-            #     f"n_kmers={region['n_kmers']}, "
-            #     f"total size={region['total_size']}, "
-            #     f"best haplotypes={region['best_haplotype']}, "
-            #     f"query_kmer_coverage="
-            #     f"{region['query_kmer_coverage']:.2f}%, "
-            #     f"shared_kmers={region['n_shared_kmers']}, "
-            #     f"start={region['position_min']}, "
-            #     f"end={region['position_max']}"
-            # )
-
-    logger.debug(
-        "\n================================================="
-    )
+    # logger.debug("\n========== CHROMOSOME REGION STATISTICS ==========")
+    #
+    # for chromosome, stats in chromosome_stats.items():
+    #
+    #     logger.debug(f"\nChromosome: {chromosome}")
+    #
+    #     logger.debug(f"Number of regions: {stats['n_regions']}")
+    #
+    #     sorted_stats = sorted(
+    #         stats["regions"],
+    #         key=lambda region: region["score"],
+    #         reverse=True,
+    #     )
+    #
+    #     for index, region in enumerate(
+    #         sorted_stats,
+    #         start=1,
+    #     ):
+    #
+    #         logger.debug(
+    #             f"  Region {index}: "
+    #             f"score={region['score']:.3f}, "
+    #             f"nodes={region['n_nodes']}, "
+    #             f"n_kmers={region['n_kmers']}, "
+    #             f"total size={region['total_size']}, "
+    #             f"best haplotypes={region['best_haplotype']}, "
+    #             f"query_kmer_coverage="
+    #             f"{region['query_kmer_coverage']:.2f}%, "
+    #             f"shared_kmers={region['n_shared_kmers']}, "
+    #             f"start={region['position_min']}, "
+    #             f"end={region['position_max']}"
+    #         )
+    #
+    # logger.debug(
+    #     "\n================================================="
+    # )
 
     return regions
 
