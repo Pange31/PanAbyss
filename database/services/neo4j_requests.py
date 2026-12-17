@@ -1104,43 +1104,6 @@ def get_nodes_from_sequence_id(sequence_ids):
     logger.debug(f"Get {len(nodes)} nodes in {time.time() - start_time} s.")
     return nodes
 
-def get_nodes_from_sequence_id_old(
-        sequence_ids,
-):
-    start_time = time.time()
-    if not sequence_ids or len(sequence_ids) == 0:
-        return []
-
-    driver = get_scoped_driver()
-
-    if driver is None:
-        return []
-
-    query = """
-    MATCH (s:Sequence)
-    WHERE id(s) IN $sequence_ids
-
-    MATCH (n:Node)
-    WHERE n.ref_node = s.name
-
-    RETURN n, id(s) AS sequence_id
-    """
-
-    nodes = []
-
-    with driver.session() as session:
-        result = session.run(
-            query,
-            sequence_ids=sequence_ids,
-        )
-
-        for record in result:
-            nodes.append({
-                "node": dict(record["n"]),
-                "sequence_id": record["sequence_id"],
-            })
-    logger.debug(f"Get {len(nodes)} nodes in {time.time() - start_time} s.")
-    return nodes
 
 # This function get all annotations on nodes of a reference_genome on a given chromosome between start_position and end_position
 def get_annotations_in_position_range(genome_ref, chromosome="1", start_position=0, end_position=0):
@@ -2979,5 +2942,121 @@ def compute_distance_matrix(distance_matrix_filename="distances.csv", chromosome
     return distance_matrix
 
 
+"""
+Project a genomic interval onto a reference genome using nearby nodes.
 
+Searches for the closest nodes with valid genome_ref positions
+around the start and stop coordinates.
 
+Parameters
+----------
+genome_ref : str
+    Reference genome identifier.
+genome : str
+    Genome identifier used to retrieve genomic positions.
+chromosome : str
+    Chromosome identifier.
+start : int
+    Start coordinate of the genomic interval.
+stop : int
+    Stop coordinate of the genomic interval.
+window_size : int, optional
+    Size of the search window, extended at each attempt.
+    Default is 50000.
+max_attempts : int, optional
+    Maximum number of search attempts. Default is 10.
+
+Returns
+-------
+tuple or None
+    Minimum and maximum genome_ref positions corresponding
+    to the start and stop nodes, respectively.
+    Returns None if no valid projection is found.
+"""
+def genome_ref_projection(
+    genome_ref,
+    genome,
+    chromosome,
+    start,
+    stop,
+    window_size=50000,
+    max_attempts=10
+):
+
+    driver = get_driver()
+
+    if driver is None:
+        return None
+
+    genome_position = f"{genome}_position"
+    genome_ref_position = f"{genome_ref}_position"
+
+    start_node = None
+    stop_node = None
+
+    with driver.session() as session:
+
+        for attempt in range(1, max_attempts + 1):
+
+            window = window_size * attempt
+
+            # Search for the closest node before or at start
+            if start_node is None:
+                query = f"""
+                MATCH (n:Node)
+                WHERE n.chromosome = $chromosome
+                  AND n.`{genome_position}` <= $start
+                  AND n.`{genome_position}` >= $lower_bound
+                  AND n.`{genome_ref_position}` IS NOT NULL
+                RETURN n.`{genome_position}` AS genome_position,
+                       n.`{genome_ref_position}` AS genome_ref_position
+                ORDER BY genome_position DESC
+                LIMIT 1
+                """
+
+                result = session.run(
+                    query,
+                    chromosome=chromosome,
+                    start=start,
+                    lower_bound=start - window
+                )
+
+                record = result.single()
+
+                if record is not None:
+                    start_node = record["genome_ref_position"]
+
+            # Search for the closest node after or at stop
+            if stop_node is None:
+                query = f"""
+                MATCH (n:Node)
+                WHERE n.chromosome = $chromosome
+                  AND n.`{genome_position}` >= $stop
+                  AND n.`{genome_position}` <= $upper_bound
+                  AND n.`{genome_ref_position}` IS NOT NULL
+                RETURN n.`{genome_position}` AS genome_position,
+                       n.`{genome_ref_position}` AS genome_ref_position
+                ORDER BY genome_position ASC
+                LIMIT 1
+                """
+
+                result = session.run(
+                    query,
+                    chromosome=chromosome,
+                    stop=stop,
+                    upper_bound=stop + window
+                )
+
+                record = result.single()
+
+                if record is not None:
+                    stop_node = record["genome_ref_position"]
+
+            # Stop as soon as both nodes are found
+            if start_node is not None and stop_node is not None:
+                break
+
+    if start_node is None or stop_node is None:
+        return None
+
+    return min(start_node, stop_node), max(start_node, stop_node)

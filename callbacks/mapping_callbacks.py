@@ -10,7 +10,7 @@ from dash import (
     exceptions,
     ctx,
 )
-
+from dash import set_props
 from dash.exceptions import PreventUpdate
 from app import *
 from config import *
@@ -593,12 +593,12 @@ def display_mapping_status(results_store, pathname):
         return html.Span(
             message,
             style={"color": "red"}
-        ),""
+        )
 
     return html.Span(
         message,
         style={"color": "green"}
-    ),""
+    )
 
 # ============================================================
 # Parallel mapping execution
@@ -776,23 +776,39 @@ def execute_mapping_job(job_data, reference_genome):
                     # Convert regions into table rows
                     # ----------------------------------------
 
+                    regions = future.result()
+
+                    # ----------------------------------------
+                    # Convert regions into table rows
+                    # ----------------------------------------
+
                     rows = []
 
                     for region_id, region in enumerate(regions):
+
                         haplotype_info = region.get("haplotype_inference", {})
+
                         best_haplotypes = haplotype_info.get("best_haplotype", [])
 
-                        # Retrieve coordinates for the selected reference genome
                         genome_positions = region.get("genome_positions", {})
+
+                        projection_genome = (
+                            best_haplotypes[0]
+                            if best_haplotypes
+                            else None
+                        )
 
                         positions = genome_positions.get(reference_genome, {})
 
+                        start = positions.get("min")
+                        stop = positions.get("max")
+
                         row = {
                             "region_id": region_id,
-
                             "chromosome": region.get("chromosome", ""),
-                            "start": positions.get("min"),
-                            "stop": positions.get("max"),
+
+                            "start": start,
+                            "stop": stop,
 
                             "annotations": ", ".join(
                                 dict.fromkeys(
@@ -803,24 +819,32 @@ def execute_mapping_job(job_data, reference_genome):
                             ),
 
                             "size": (
-                                positions.get("max") - positions.get("min")
-                                if positions.get("min") is not None
-                                   and positions.get("max") is not None
+                                stop - start
+                                if start is not None and stop is not None
                                 else region.get("total_size")
                             ),
 
+                            # Conserver la taille initiale comme valeur de secours.
+                            "total_size": region.get("total_size"),
+
                             "mean_start": region.get("position_min"),
                             "mean_stop": region.get("position_max"),
+
                             "query_coverage": region.get("query_kmer_coverage"),
                             "score": region.get("score"),
                             "best_haplotypes": ", ".join(best_haplotypes),
+
                             "genome": reference_genome,
 
-                            "genome_positions": region.get("genome_positions", {}),
+                            "genome_positions": genome_positions,
+                            "projection_genome": projection_genome,
+
                             "ordered_nodes": region.get("ordered_nodes", []),
                         }
 
                         rows.append(row)
+
+                    mapping_results[sequence_id] = rows
 
                     mapping_results[sequence_id] = rows
                     logger.debug(mapping_results)
@@ -1025,35 +1049,30 @@ def execute_mapping_job(job_data, reference_genome):
 @app.callback(
     Output("mapping-query-selection", "options"),
     Output("mapping-query-selection", "value"),
-    Output("mapping-results-table", "data"),
     Output("mapping-results-table", "selected_rows"),
     Output("mapping-results-info", "children"),
 
     Input("url", "pathname"),
     Input("mapping-results-store", "data"),
-    Input("mapping-query-selection", "value"),
+
+    State("mapping-query-selection", "value"),
 
     prevent_initial_call=False
 )
 def restore_mapping_interface(pathname, results_store, selected_sequence):
 
-    print("\n========== MAPPING INTERFACE ==========")
-    print("PATHNAME:", pathname)
-    print("SELECTED:", selected_sequence)
-
     if pathname != "/mapping":
         raise PreventUpdate
 
     if not results_store:
-        return [], None, [], [], "Aucun résultat disponible."
+        return [], None, [], "Aucun résultat disponible."
 
     results = results_store.get("results") or {}
     sequence_names = results_store.get("sequence_names") or {}
 
     if not results:
-        return [], None, [], [], "Aucun résultat disponible."
+        return [], None, [], "Aucun résultat disponible."
 
-    # Construire les options
     options = [
         {
             "label": sequence_names.get(sequence_id, str(sequence_id)),
@@ -1064,29 +1083,19 @@ def restore_mapping_interface(pathname, results_store, selected_sequence):
 
     available_values = list(results.keys())
 
-    # Vérifier la sélection
     if selected_sequence not in available_values:
         selected_sequence = available_values[0]
 
-    # Mettre à jour la table selon la sélection
-    #table_data = results.get(selected_sequence, [])
-    table_data = [
-        {k: v for k, v in row.items()
-         if k not in ("genome_positions", "ordered_nodes")}
-        for row in results.get(selected_sequence, [])
-    ]
+    table_data = results.get(selected_sequence, [])
+
     info = (
         f"Séquence : {selected_sequence} — "
         f"{len(table_data)} résultats"
     )
 
-    print("TABLE ROWS:", len(table_data))
-    print("=======================================\n")
-
     return (
         options,
         selected_sequence,
-        table_data,
         [],
         info
     )
@@ -1315,7 +1324,7 @@ def handle_mapping_row_selection(
             raise ValueError("Nodes cache has expired or is unavailable.")
 
         cached["zoom"] = {}
-        cached["min_node_size"] = 1
+        cached["min_node_size"] = min_node_size
         cached["nodes"] = nodes
 
         nodes_cache.set(
@@ -1369,46 +1378,202 @@ def handle_mapping_row_selection(
 
 
 @app.callback(
-    Output("mapping-results-table", "data", allow_duplicate=True),
-    Input("mapping-reference-genome", "value"),
-    State("mapping-query-selection", "value"),
-    State("mapping-results-store", "data"),
+    Output("mapping-projection-cache-store", "data"),
+    Input("mapping-results-store", "data"),
+    Input("mapping-reference-genome", "value", allow_optional=True),
+    Input("mapping-query-selection", "value", allow_optional=True),
+    Input("url", "pathname"),
+    State("mapping-projection-cache-store", "data"),
     prevent_initial_call=True,
 )
 def update_mapping_table_coordinates(
+    results_store,
     reference_genome,
     selected_sequence,
-    results_store
+    pathname,
+    projection_cache
 ):
-    if not reference_genome or not selected_sequence or not results_store:
+    if pathname != "/mapping":
         raise PreventUpdate
 
+    if not results_store or not reference_genome:
+        raise PreventUpdate
+
+    job_id = results_store.get("job_id")
+
+
+    if (
+        not projection_cache
+        or projection_cache.get("job_id") != job_id
+    ):
+
+        projection_cache = {
+            "job_id": job_id,
+            "projections": {}
+        }
+
+    projections = projection_cache["projections"]
+
+
+    if not reference_genome or not selected_sequence:
+
+        return [], projection_cache
+
     sequence_results = (
-        results_store.get("results", {}).get(selected_sequence, [])
+        results_store
+        .get("results", {})
+        .get(selected_sequence, [])
+    )
+
+    if not sequence_results:
+
+        return [], projection_cache
+
+
+    sequence_cache = projections.setdefault(
+        selected_sequence,
+        {}
     )
 
     updated_data = []
 
+
     for row in sequence_results:
-        positions = (
-            row.get("genome_positions", {}).get(reference_genome, {})
+
+        region_id = row.get("region_id")
+
+        region_key = str(region_id)
+
+        region_cache = sequence_cache.setdefault(
+            region_key,
+            {}
         )
+
+        genome_positions = row.get(
+            "genome_positions",
+            {}
+        ) or {}
+
+
+        native_positions = genome_positions.get(
+            reference_genome,
+            {}
+        ) or {}
+
+        start = native_positions.get("min")
+        stop = native_positions.get("max")
+
+
+
+        if start is None or stop is None:
+            if reference_genome in region_cache:
+                cached = region_cache[reference_genome]
+
+                if cached is not None:
+                    start = cached.get("min")
+                    stop = cached.get("max")
+
+                else:
+                    start = None
+                    stop = None
+
+                logger.debug(
+                    f"Region {region_id}: cached projection "
+                    f"for {reference_genome}: {start}-{stop}"
+                )
+
+            else:
+                projection_genome = row.get("projection_genome")
+
+                projected_start = None
+                projected_stop = None
+
+                if projection_genome:
+
+                    source_positions = genome_positions.get(projection_genome,{}) or {}
+
+                    source_start = source_positions.get("min")
+                    source_stop = source_positions.get("max")
+
+                    if (
+                        source_start is not None
+                        and source_stop is not None
+                    ):
+
+                        logger.info(
+                            f"Projecting region {region_id}: "
+                            f"{projection_genome} -> "
+                            f"{reference_genome}"
+                        )
+
+                        try:
+
+                            projected = genome_ref_projection(
+                                genome_ref=reference_genome,
+                                genome=projection_genome,
+                                chromosome=str(row.get("chromosome")),
+                                start=int(source_start),
+                                stop=int(source_stop)
+                            )
+
+                            if projected is not None:
+
+                                projected_start, projected_stop = projected
+
+                        except Exception:
+
+                            logger.exception(
+                                f"Projection failed for region "
+                                f"{region_id} on {reference_genome}"
+                            )
+
+                region_cache[reference_genome] = {
+                    "min": projected_start,
+                    "max": projected_stop
+                }
+
+                start = projected_start
+                stop = projected_stop
+
+                logger.debug(
+                    f"Region {region_id}: projection stored "
+                    f"for {reference_genome}: "
+                    f"{start}-{stop}"
+                )
 
         updated_row = {
             key: value
             for key, value in row.items()
-            if key not in ("genome_positions", "ordered_nodes")
+            if key not in (
+                "genome_positions",
+                "ordered_nodes",
+                "projection_genome",
+                "total_size"
+            )
         }
 
         updated_row.update({
-            "start": positions.get("min"),
-            "stop": positions.get("max"),
-            "genome": reference_genome,
+
+            "region_id": region_id,
+            "start": start,
+            "stop": stop,
+            "size": (
+                stop - start
+                if start is not None and stop is not None
+                else row.get("total_size")
+            ),
+            "genome": reference_genome
+
         })
 
         updated_data.append(updated_row)
 
-    return updated_data
+    set_props(
+        "mapping-results-table",
+        {"data": updated_data}
+    )
+
+    return projection_cache
 
 """
 Add mapping information to Neo4j nodes.

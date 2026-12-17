@@ -2532,22 +2532,29 @@ def update_graph(selected_genomes, shared_mode, specifics_genomes, color_genomes
             home_data_storage["slider_value"] = size_slider
 
         #Checks if min node size has been decreased : if so it is required to get data from database
-        if size_slider_val is not None and "current_size" in home_data_storage and home_data_storage["current_size"] > size_slider_val and cached["min_node_size"] > size_slider_val:
-            logger.debug(f"Min node size has been set to {size_slider_val} and is lower than old value {home_data_storage['current_size']} - nodes will be updated from database.")
+        cached_min_size = cached.get("min_node_size")
+
+        if size_slider_val is not None and (cached_min_size is None or cached_min_size > size_slider_val):
+            logger.debug(
+                f"Cache insufficient: requested min size={size_slider_val}, "
+                f"cached min size={cached_min_size}. Fetching from database."
+            )
             new_request = True
             use_anchor = False
-            if "start" in home_data_storage :
+            if "start" in home_data_storage:
                 start_value = home_data_storage["start"]
-            if "end" in home_data_storage :
+
+            if "end" in home_data_storage:
                 end_value = home_data_storage["end"]
-            if feature_name in home_data_storage and feature_value in home_data_storage :
+
+            if "feature_name" in home_data_storage and "feature_value" in home_data_storage:
                 feature_name = home_data_storage["feature_name"]
                 feature_value = home_data_storage["feature_value"]
         else:
-            if "current_size" in  home_data_storage :
-                logger.debug(f"Min node size {size_slider_val} - old value {home_data_storage['current_size']}.")
-            else:
-                logger.debug(f"min node size : {size_slider_val}")
+            logger.debug(
+                f"Cache sufficient: requested min size={size_slider_val}, "
+                f"cached min size={cached_min_size}. No database request."
+            )
 
         if "search_return_metadata" in home_data_storage and home_data_storage["search_return_metadata"] is not None :
             return_metadata = home_data_storage["search_return_metadata"]
@@ -2772,9 +2779,13 @@ def update_graph(selected_genomes, shared_mode, specifics_genomes, color_genomes
             if triggered_id in ["btn-reset-zoom", "search-button"] and cached and "zoom" in cached:
                 cached["zoom"] = {}
                 home_data_storage["zoom"] = False
-            cached["min_node_size"] = size_slider_val
-            cached["nodes"] = new_data
-            nodes_cache.set(nodes_cache_id, cached, expire=8 * 3600)
+            # Update cache only after retrieving data from database
+            if new_data is not None and return_metadata["return_code"] not in ["NO_DATA"]:
+                cached["nodes"] = new_data
+                # Threshold actually used to retrieve these nodes
+                cached["min_node_size"] = size_slider_val
+                # Save cache
+                nodes_cache.set(nodes_cache_id, cached, expire=8 * 3600)
 
             # Get the start / end value when graph is updated
             genome_position = genome + "_position"

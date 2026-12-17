@@ -118,6 +118,7 @@ app.layout = html.Div([
     dcc.Store(id='query-params-store',storage_type="memory"),
     dcc.Store(id="mapping-job-store", storage_type="session"),
     dcc.Store(id="mapping-results-store", storage_type="session"),
+    dcc.Store(id="mapping-projection-cache-store",data={}),
 
     html.Div(
         children=[
