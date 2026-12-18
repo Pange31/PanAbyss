@@ -18,7 +18,7 @@ It allows the following functionalities:
 
 ## Demo
 
-Two demos are available:
+Two demos are available: (These services are closed until 4 January 2027)
 
 - **Bovine - chr6**: [Open demo](https://panabyss-dev.toulouse.inrae.fr/)
 - **HPRC pangenome**: [Open demo](https://panabys.toulouse.inrae.fr/)
