@@ -104,6 +104,7 @@ To configure logging behavior, modify the following parameters in the `./conf.js
   - Shared region discovery: page to detect the nodes shared by a selection of haplotypes. It computes the list of identified regions that can be exported in csv. Sequence associated to a region can be seen by clicking on "size" column.
   - Phylogenetic: on left it is possible to load a reference phylogenetic tree. On right, by clicking on the "Plot tree..." button it computes the tree of the region defined in the Home page.
   - Sequences: by clicking on the button it computes the sequence for each haplotype of the region selected in the home page.
+  - Mapping: search for sequences into the graph.
 
   **URL query** : it is possible to access directly a pangenome region via URL. For example: 
   - Search by gene name (any kind of feature can be used): https://panabyss-dev.toulouse.inrae.fr/?haplotype=ARS_UCD12_0&chromosome=6&featureName=gene_name&featureValue=KIT
