@@ -174,8 +174,6 @@ def select_seed_indices(
 
         logger.debug(f"Priority 1:{np.sum(candidate_query_coverage >= adaptive_min_query_coverage)}")
 
-        logger.debug(f"Candidate indices hash:{hash(candidate_indices.tobytes())}")
-
         logger.debug(f"Candidate query coverage min/max: {candidate_query_coverage.min()}/{candidate_query_coverage.max()}")
 
     # --------------------------------------------------------
@@ -204,7 +202,6 @@ def select_seed_indices(
     # --------------------------------------------------------
 
     max_reference_kmers = reference_node_size - k + 1
-
     min_kmer_count = int(np.ceil(max_reference_kmers * min_node_coverage / 100.0))
 
     # --------------------------------------------------------
@@ -226,11 +223,8 @@ def select_seed_indices(
     )
 
     second_priority_indices = np.flatnonzero(second_priority_mask)
-
     second_priority_order = np.argsort(candidate_node_coverage[second_priority_indices])[::-1]
-
     second_priority_indices = second_priority_indices[second_priority_order]
-
     selected_second = second_priority_indices[:remaining_slots]
 
     remaining_slots -= len(selected_second)
@@ -879,11 +873,7 @@ def get_seeds(
     # Log results.
     # --------------------------------------------------------
 
-    logger.info(
-        "Seed detection completed: %d candidates, %d selected.",
-        len(all_seeds),
-        len(selected_seeds),
-    )
+    logger.debug(f"Seed detection completed: {len(all_seeds)} candidates, {len(selected_seeds)} selected.")
 
     if timings:
 
@@ -1934,19 +1924,11 @@ def find_regions(
 
     t_clustering = time.perf_counter() - t0
 
-    logger.info(
-        "%d regions found from %d selected seeds in %.3f seconds.",
-        len(regions),
-        len(selected_seeds),
-        time.perf_counter() - t_total,
-    )
+    logger.debug(f"{len(regions)} regions found from {len(selected_seeds)} selected seeds in {time.perf_counter() - t_total} seconds.")
 
     if print_stats:
-        logger.info(f"Region clustering: {t_clustering:.3f} s")
-        logger.info(
-            f"Total mapping:     "
-            f"{time.perf_counter() - t_total:.3f} s"
-        )
+        logger.debug(f"Region clustering: {t_clustering:.3f} s")
+        logger.debug(f"Total mapping:     {time.perf_counter() - t_total:.3f} s")
 
     return regions, selected_seeds, all_seeds
 

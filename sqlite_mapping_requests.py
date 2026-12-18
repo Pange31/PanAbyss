@@ -45,11 +45,8 @@ def init_mapping_db():
             CREATE TABLE IF NOT EXISTS mapping_jobs (
 
                 job_id TEXT PRIMARY KEY,
-
                 status TEXT NOT NULL,
-
                 created_at DATETIME,
-
                 updated_at DATETIME
 
             )
@@ -57,10 +54,7 @@ def init_mapping_db():
 
         conn.commit()
 
-        logger.debug(
-            f"Mapping database initialized at "
-            f"{MAPPING_DB_FILENAME}"
-        )
+        logger.debug(f"Mapping database initialized at {MAPPING_DB_FILENAME}")
 
     finally:
 
@@ -80,7 +74,6 @@ def create_mapping_job():
         conn.execute("""
             INSERT INTO mapping_jobs
             (job_id, status, created_at, updated_at)
-
             VALUES (?, 'RUNNING', ?, ?)
 
         """, (
@@ -90,20 +83,13 @@ def create_mapping_job():
         ))
 
         conn.commit()
-
-        logger.info(
-            f"Mapping job created: {job_id}"
-        )
-
+        logger.debug(f"Mapping job created: {job_id}")
         return job_id
 
     except Exception:
 
         conn.rollback()
-
-        logger.exception(
-            "Unable to create mapping job"
-        )
+        logger.exception("Unable to create mapping job")
 
         raise
 
@@ -120,10 +106,8 @@ def request_mapping_cancellation(job_id):
 
         cursor = conn.execute("""
             UPDATE mapping_jobs
-
             SET status = 'CANCEL',
                 updated_at = ?
-
             WHERE job_id = ?
             AND status = 'RUNNING'
 
@@ -154,11 +138,8 @@ def is_mapping_cancellation_requested(job_id):
 
         result = conn.execute("""
             SELECT status
-
             FROM mapping_jobs
-
             WHERE job_id = ?
-
         """, (job_id,)).fetchone()
 
         return (
@@ -179,10 +160,8 @@ def update_mapping_job_status(job_id, status):
 
         conn.execute("""
             UPDATE mapping_jobs
-
             SET status = ?,
                 updated_at = ?
-
             WHERE job_id = ?
 
         """, (
@@ -193,10 +172,7 @@ def update_mapping_job_status(job_id, status):
 
         conn.commit()
 
-        logger.info(
-            f"Mapping job {job_id} "
-            f"updated to {status}"
-        )
+        logger.debug(f"Mapping job {job_id} updated to {status}")
 
     finally:
 
@@ -211,9 +187,7 @@ def get_mapping_job_status(job_id):
 
         result = conn.execute("""
             SELECT status
-
             FROM mapping_jobs
-
             WHERE job_id = ?
 
         """, (job_id,)).fetchone()

@@ -450,11 +450,7 @@ def create_mapping_job_callback(
 
     }
 
-    logger.info(
-        f"Mapping job {job_id} started with "
-        f"{len(sequences)} sequences "
-        f"({total_length} bp total)"
-    )
+    logger.debug(f"Mapping job {job_id} started with {len(sequences)} sequences ({total_length} bp total)")
 
     # --------------------------------------------------------
     # User information
@@ -700,15 +696,10 @@ def execute_mapping_job(job_data, reference_genome):
     cancellation_requested = False
 
     def submit_next_sequence(executor):
-
         nonlocal next_sequence_index
-
         if next_sequence_index >= len(sequences):
-
             return False
-
         if is_mapping_cancellation_requested(job_id):
-
             return False
 
         item = sequences[next_sequence_index]
@@ -721,11 +712,7 @@ def execute_mapping_job(job_data, reference_genome):
         )
 
         futures[future] = item["id"]
-
-        logger.info(
-            f"Submitted mapping for {item['name']}"
-        )
-
+        logger.debug(f"Submitted mapping for {item['name']}")
         next_sequence_index += 1
 
         return True
@@ -734,22 +721,15 @@ def execute_mapping_job(job_data, reference_genome):
     # Thread pool
     # --------------------------------------------------------
 
-    executor = ThreadPoolExecutor(
-        max_workers=MAX_THREADS
-    )
-
+    executor = ThreadPoolExecutor(max_workers=MAX_THREADS)
     try:
 
         # ----------------------------------------------------
         # Initial submission
         # ----------------------------------------------------
 
-        for _ in range(
-            min(MAX_THREADS, len(sequences))
-        ):
-
+        for _ in range(min(MAX_THREADS, len(sequences))):
             if not submit_next_sequence(executor):
-
                 break
 
         # ----------------------------------------------------
@@ -757,27 +737,18 @@ def execute_mapping_job(job_data, reference_genome):
         # ----------------------------------------------------
 
         while futures:
-
             done, _ = wait(
                 futures.keys(),
                 return_when=FIRST_COMPLETED
             )
-
             for future in done:
-
                 sequence_id = futures.pop(future)
-
                 try:
-
                     regions = future.result()
-
-
                     # ----------------------------------------
                     # Convert regions into table rows
                     # ----------------------------------------
-
                     regions = future.result()
-
                     # ----------------------------------------
                     # Convert regions into table rows
                     # ----------------------------------------
@@ -785,31 +756,23 @@ def execute_mapping_job(job_data, reference_genome):
                     rows = []
 
                     for region_id, region in enumerate(regions):
-
                         haplotype_info = region.get("haplotype_inference", {})
-
                         best_haplotypes = haplotype_info.get("best_haplotype", [])
-
                         genome_positions = region.get("genome_positions", {})
-
                         projection_genome = (
                             best_haplotypes[0]
                             if best_haplotypes
                             else None
                         )
-
                         positions = genome_positions.get(reference_genome, {})
-
                         start = positions.get("min")
                         stop = positions.get("max")
 
                         row = {
                             "region_id": region_id,
                             "chromosome": region.get("chromosome", ""),
-
                             "start": start,
                             "stop": stop,
-
                             "annotations": ", ".join(
                                 dict.fromkeys(
                                     annotation
@@ -817,52 +780,36 @@ def execute_mapping_job(job_data, reference_genome):
                                     if annotation
                                 )
                             ),
-
                             "size": (
                                 stop - start
                                 if start is not None and stop is not None
                                 else region.get("total_size")
                             ),
-
                             # Conserver la taille initiale comme valeur de secours.
                             "total_size": region.get("total_size"),
-
                             "mean_start": region.get("position_min"),
                             "mean_stop": region.get("position_max"),
-
                             "query_coverage": region.get("query_kmer_coverage"),
                             "score": region.get("score"),
                             "best_haplotypes": ", ".join(best_haplotypes),
-
                             "genome": reference_genome,
-
                             "genome_positions": genome_positions,
                             "projection_genome": projection_genome,
-
                             "ordered_nodes": region.get("ordered_nodes", []),
                         }
 
                         rows.append(row)
 
                     mapping_results[sequence_id] = rows
-
                     mapping_results[sequence_id] = rows
-
                     logger.debug(
                         f"Mapping completed for {sequence_id}: "
                         f"{len(rows)} regions found"
                     )
 
                 except Exception as e:
-
-                    logger.exception(
-                        f"Mapping failed for {sequence_id}"
-                    )
-
-                    mapping_errors.append(
-                        f"{sequence_names[sequence_id]}: {str(e)}"
-                    )
-
+                    logger.exception(f"Mapping failed for {sequence_id}")
+                    mapping_errors.append(f"{sequence_names[sequence_id]}: {str(e)}")
                     mapping_results[sequence_id] = []
 
             # ------------------------------------------------
@@ -872,14 +819,10 @@ def execute_mapping_job(job_data, reference_genome):
             if is_mapping_cancellation_requested(job_id):
 
                 cancellation_requested = True
-
-                logger.info(
-                    f"Cancellation detected for job {job_id}"
-                )
+                logger.info(f"Cancellation detected for job {job_id}")
 
                 # Cancel tasks that have not started
                 for future in list(futures):
-
                     future.cancel()
 
                 # Keep only tasks already running
@@ -896,25 +839,15 @@ def execute_mapping_job(job_data, reference_genome):
             # Submit next sequences
             # ------------------------------------------------
 
-            while (
-                len(futures) < MAX_THREADS
-                and next_sequence_index < len(sequences)
-            ):
-
+            while len(futures) < MAX_THREADS and next_sequence_index < len(sequences):
                 if not submit_next_sequence(executor):
-
                     break
 
     finally:
-
         executor.shutdown(
             wait=True,
             cancel_futures=True
         )
-
-    # --------------------------------------------------------
-    # Final status
-    # --------------------------------------------------------
 
     # --------------------------------------------------------
     # Final status
@@ -926,7 +859,6 @@ def execute_mapping_job(job_data, reference_genome):
     if cancellation_requested:
 
         final_status = "CANCEL"
-
         status_message = html.Span(
             "Mapping cancelled. Results from completed sequences are available.",
             style={
@@ -992,18 +924,13 @@ def execute_mapping_job(job_data, reference_genome):
     for item in sequences:
 
         sequence_id = item["id"]
-
         # Cancelled tasks that never started are not included
         if sequence_id not in mapping_results:
-
             continue
 
         options.append({
-
             "label": item["name"],
-
             "value": sequence_id
-
         })
 
     # --------------------------------------------------------
@@ -1031,10 +958,7 @@ def execute_mapping_job(job_data, reference_genome):
         "status": final_status,
     }
 
-    logger.info(
-        f"Mapping job {job_id} finished "
-        f"with status {final_status}"
-    )
+    logger.info(f"Mapping job {job_id} finished with status {final_status}")
     return results_store
 
 
@@ -1116,6 +1040,7 @@ def restore_mapping_interface(pathname, results_store, selected_sequence):
     State("global_parameters", "data"),
     State("mapping-results-store", "data"),
     State("mapping-query-selection", "value"),
+    State("mapping-job-store", "data"),
 
     running=[
 
@@ -1143,7 +1068,8 @@ def handle_mapping_row_selection(
     home_page_data,
     global_parameters,
     results_store,
-    selected_sequence
+    selected_sequence,
+    job_data
 ):
 
     redirect = "/mapping"
@@ -1288,15 +1214,38 @@ def handle_mapping_row_selection(
         # ----------------------------------------------------
 
         ordered_nodes = mapping_region.get("ordered_nodes", [])
+        # --------------------------------------------------------
+        # Calculate total query k-mers
+        # --------------------------------------------------------
+
+        query_sequence = next(
+            (
+                item["sequence"]
+                for item in job_data["sequences"]
+                if item["id"] == selected_sequence
+            ),
+            None
+        )
+
+        if query_sequence is None:
+            raise ValueError(
+                f"Unable to retrieve query sequence {selected_sequence}"
+            )
+
+        total_query_kmers = max(
+            0,
+            len(query_sequence) - k + 1
+        )
+
         # ----------------------------------------------------
         # Enrich Neo4j nodes
         # ----------------------------------------------------
         nodes = enrich_nodes_with_mapping(
             nodes,
             ordered_nodes,
-            k
+            k,
+            total_query_kmers
         )
-
         logger.debug(
             f"Mapping enrichment: "
             f"{sum(1 for node in nodes.values() if node.get('seed'))} "
@@ -1556,7 +1505,7 @@ Matching nodes receive:
     seed = True
     coverage = mapped_kmers / total_possible_kmers
 """
-def enrich_nodes_with_mapping(nodes, ordered_nodes, k):
+def enrich_nodes_with_mapping(nodes, ordered_nodes, k, total_query_kmers):
     mapping_by_name = {
         item["name"]: item
         for item in ordered_nodes
@@ -1566,7 +1515,8 @@ def enrich_nodes_with_mapping(nodes, ordered_nodes, k):
 
         # Initialisation pour tous les nœuds
         node_value["seed"] = False
-        node_value["coverage"] = 0.0
+        node_value["node_coverage"] = 0.0
+        node_value["query_coverage"] = 0.0
         node_value["seed_kmers"] = 0
         node_value["mapping_k"] = k
 
@@ -1580,7 +1530,13 @@ def enrich_nodes_with_mapping(nodes, ordered_nodes, k):
 
         if node_size is None:
             logger.warning(
-                f"Node {node_name} has no size, coverage set to 0"
+                f"Node {node_name} has no size, node coverage set to 0"
+            )
+            continue
+
+        if total_query_kmers is None or total_query_kmers == 0:
+            logger.warning(
+                f"Query empty, query coverage set to 0"
             )
             continue
 
@@ -1591,9 +1547,14 @@ def enrich_nodes_with_mapping(nodes, ordered_nodes, k):
             if total_possible_kmers > 0
             else 0.0
         )
-
+        query_coverage = (
+            mapped_kmers / total_query_kmers
+            if total_query_kmers > 0
+            else 0.0
+        )
         node_value["seed"] = True
         node_value["seed_kmers"] = mapped_kmers
-        node_value["coverage"] = min(coverage, 1.0)
+        node_value["node_coverage"] = min(coverage, 1.0)
+        node_value["query_coverage"] = min(query_coverage, 1.0)
 
     return nodes

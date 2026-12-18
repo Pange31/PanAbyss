@@ -265,8 +265,11 @@ def merge_node_data(df, nodes_to_remove, predecessors):
     if "seed_kmers" not in df.columns:
         df["seed_kmers"] = 0
 
-    if "coverage" not in df.columns:
-        df["coverage"] = 0.0
+    if "node_coverage" not in df.columns:
+        df["node_coverage"] = 0.0
+
+    if "query_coverage" not in df.columns:
+        df["query_coverage"] = 0.0
 
     if "mapping_k" not in df.columns:
         df["mapping_k"] = 0
@@ -349,14 +352,14 @@ def merge_node_data(df, nodes_to_remove, predecessors):
         df.at[idx_pred, "size"] = merged_size
 
         # =========================================================
-        # RECALCUL COVERAGE
+        # Node COVERAGE
         # =========================================================
 
         if merged_seed:
             k = df.at[idx_pred, "mapping_k"]
 
             if pd.isna(k) or k <= 0:
-                df.at[idx_pred, "coverage"] = 0.0
+                df.at[idx_pred, "node_coverage"] = 0.0
             else:
                 k = int(k)
 
@@ -367,10 +370,20 @@ def merge_node_data(df, nodes_to_remove, predecessors):
                 else:
                     merged_coverage = 0.0
 
-                df.at[idx_pred, "coverage"] = min(merged_coverage, 1.0)
+                df.at[idx_pred, "node_coverage"] = min(merged_coverage, 1.0)
         else:
-            df.at[idx_pred, "coverage"] = 0.0
+            df.at[idx_pred, "node_coverage"] = 0.0
 
+        # =========================================================
+        # QUERY COVERAGE
+        # =========================================================
+
+        query_coverage_n = row_n.get("query_coverage", 0.0) or 0.0
+        query_coverage_pred = df.at[idx_pred, "query_coverage"] or 0.0
+
+        merged_query_coverage = min(query_coverage_pred + query_coverage_n,1.0)
+
+        df.at[idx_pred, "query_coverage"] = merged_query_coverage
 
         # FEATURES
         f1 = row_n.get("features")
@@ -693,9 +706,15 @@ def compute_graph_elements(data, ref_genome, selected_genomes, size_min, all_gen
             seed = row.get("seed", False)
             seed = seed is True or str(seed).lower() == "true"
 
-            coverage = row.get("coverage", 0.0)
-            coverage = 0.0 if pd.isna(coverage) else float(coverage)
-            coverage = max(0.0, min(coverage, 1.0))
+            node_coverage = row.get("node_coverage", 0.0)
+            node_coverage = 0.0 if pd.isna(node_coverage) else float(node_coverage)
+            node_coverage = max(0.0, min(node_coverage, 1.0))
+
+            query_coverage = row.get("query_coverage", 0.0)
+            query_coverage = 0.0 if pd.isna(query_coverage) else float(query_coverage)
+            query_coverage = max(0.0, min(query_coverage, 1.0))
+
+            coverage = max(node_coverage, query_coverage)
             if seed and coverage > 0:
                 min_gray = 102  # #666666 pour coverage = 0
                 gray = round(min_gray * (1.0 - coverage))
@@ -727,7 +746,8 @@ def compute_graph_elements(data, ref_genome, selected_genomes, size_min, all_gen
                     'color': node_color,
                     'position': row.get(position_field),
                     'seed': row.get('seed', False),
-                    'coverage': row.get('coverage', 0),
+                    'node_coverage': row.get('node_coverage', 0),
+                    'query_coverage': row.get('query_coverage', 0),
                 },
                 'position': {'x': row['x'], 'y': row['y']},
                 'classes':classes
@@ -2064,7 +2084,14 @@ def display_element_data(selected_nodes, selected_edges):
 
                 (
                     html.Span(
-                        f" | Seed coverage : {node_data.get('coverage', 0.0):.3f}"
+                        f" | Seed coverage : {node_data.get('node_coverage', 0.0):.3f}"
+                    )
+                    if node_data.get("seed") is True
+                    else None
+                ),
+                (
+                    html.Span(
+                        f" | Query coverage : {node_data.get('query_coverage', 0.0):.3f}"
                     )
                     if node_data.get("seed") is True
                     else None
