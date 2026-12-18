@@ -1,4 +1,5 @@
 from dash import html, dcc, dash_table
+from dash.dash_table.Format import Format, Scheme
 import dash_bootstrap_components as dbc
 
 
@@ -27,8 +28,8 @@ TABLE_COLUMNS = [
     {"name": "Size", "id": "size", "type": "numeric"},
     {"name": "Mean start", "id": "mean_start", "type": "numeric"},
     {"name": "Mean stop", "id": "mean_stop", "type": "numeric"},
-    {"name": "Query coverage (%)", "id": "query_coverage", "type": "numeric"},
-    {"name": "Score", "id": "score", "type": "numeric"},
+    {"name": "Query coverage (%)","id": "query_coverage","type": "numeric","format": Format(precision=2, scheme=Scheme.fixed)},
+    {"name": "Score","id": "score","type": "numeric","format": Format(precision=3, scheme=Scheme.fixed)},
     {"name": "Best haplotypes", "id": "best_haplotypes"},
     {"name": "is_projected", "id": "is_projected", "type": "text"},
 ]
@@ -336,8 +337,10 @@ def layout():
 
             id="mapping-results-table",
 
-            columns=TABLE_COLUMNS,
-            hidden_columns=["is_projected"],
+            columns=[
+                col for col in TABLE_COLUMNS
+                if col["id"] != "is_projected"
+            ],
             data=[],
 
             # Native sorting and filtering
@@ -446,6 +449,24 @@ def layout():
 
             ],
 
+        ),
+        html.Div(
+            [
+                html.Span(
+                    "Italic values: ",
+                    style={"fontStyle": "italic", "fontWeight": "600"}
+                ),
+                html.Span(
+                    "Projected coordinates, inferred from mappings to other "
+                    "genomes when no direct mapping was found on the reference genome."
+                ),
+            ],
+            style={
+                "fontSize": "12px",
+                "color": "#64748b",
+                "marginTop": "8px",
+                "marginBottom": "10px",
+            }
         ),
 
         # ====================================================
