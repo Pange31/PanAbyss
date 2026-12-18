@@ -1456,10 +1456,10 @@ def update_mapping_table_coordinates(
 
         start = native_positions.get("min")
         stop = native_positions.get("max")
-
-
+        is_projected = False
 
         if start is None or stop is None:
+            is_projected = True
             if reference_genome in region_cache:
                 cached = region_cache[reference_genome]
 
@@ -1485,23 +1485,13 @@ def update_mapping_table_coordinates(
                 if projection_genome:
 
                     source_positions = genome_positions.get(projection_genome,{}) or {}
-
                     source_start = source_positions.get("min")
                     source_stop = source_positions.get("max")
 
-                    if (
-                        source_start is not None
-                        and source_stop is not None
-                    ):
+                    if source_start is not None and source_stop is not None:
 
-                        logger.info(
-                            f"Projecting region {region_id}: "
-                            f"{projection_genome} -> "
-                            f"{reference_genome}"
-                        )
-
+                        logger.debug( f"Projecting region {region_id}: {projection_genome} -> {reference_genome}")
                         try:
-
                             projected = genome_ref_projection(
                                 genome_ref=reference_genome,
                                 genome=projection_genome,
@@ -1509,17 +1499,11 @@ def update_mapping_table_coordinates(
                                 start=int(source_start),
                                 stop=int(source_stop)
                             )
-
                             if projected is not None:
-
                                 projected_start, projected_stop = projected
 
                         except Exception:
-
-                            logger.exception(
-                                f"Projection failed for region "
-                                f"{region_id} on {reference_genome}"
-                            )
+                            logger.exception(f"Projection failed for region {region_id} on {reference_genome}")
 
                 region_cache[reference_genome] = {
                     "min": projected_start,
@@ -1528,12 +1512,6 @@ def update_mapping_table_coordinates(
 
                 start = projected_start
                 stop = projected_stop
-
-                logger.debug(
-                    f"Region {region_id}: projection stored "
-                    f"for {reference_genome}: "
-                    f"{start}-{stop}"
-                )
 
         updated_row = {
             key: value
@@ -1547,7 +1525,6 @@ def update_mapping_table_coordinates(
         }
 
         updated_row.update({
-
             "region_id": region_id,
             "start": start,
             "stop": stop,
@@ -1556,10 +1533,13 @@ def update_mapping_table_coordinates(
                 if start is not None and stop is not None
                 else row.get("total_size")
             ),
-            "genome": reference_genome
-
+            "genome": reference_genome,
+            "is_projected": (
+                "projected"
+                if is_projected
+                else "native"
+            )
         })
-
         updated_data.append(updated_row)
 
     set_props(

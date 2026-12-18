@@ -30,6 +30,7 @@ TABLE_COLUMNS = [
     {"name": "Query coverage (%)", "id": "query_coverage", "type": "numeric"},
     {"name": "Score", "id": "score", "type": "numeric"},
     {"name": "Best haplotypes", "id": "best_haplotypes"},
+    {"name": "is_projected", "id": "is_projected", "type": "text"},
 ]
 
 
@@ -336,7 +337,7 @@ def layout():
             id="mapping-results-table",
 
             columns=TABLE_COLUMNS,
-
+            hidden_columns=["is_projected"],
             data=[],
 
             # Native sorting and filtering
@@ -367,7 +368,6 @@ def layout():
                 "padding": "8px",
                 "textAlign": "center",
             },
-
             # Cell style
             style_cell={
                 "fontFamily": "Arial, Helvetica, sans-serif",
@@ -419,10 +419,29 @@ def layout():
 
             style_data_conditional=[
 
+                # Selected row
                 {
                     "if": {"state": "selected"},
                     "backgroundColor": "#ede9fe",
                     "border": "1px solid #c4b5fd",
+                },
+
+                # Projected start coordinates
+                {
+                    "if": {
+                        "filter_query": '{is_projected} = "projected"',
+                        "column_id": "start"
+                    },
+                    "fontStyle": "italic",
+                    "color": "#64748b"
+                },
+                {
+                    "if": {
+                        "filter_query": '{is_projected} = "projected"',
+                        "column_id": "stop"
+                    },
+                    "fontStyle": "italic",
+                    "color": "#64748b"
                 },
 
             ],
